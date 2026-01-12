@@ -28,27 +28,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
-	<string>16.0</string>
-	<key>GOOGLE_MAPS_IOS_API_KEY</key>
-	<string>$(GOOGLE_MAPS_IOS_API_KEY)</string>
-
-	<!-- Cognito managed-login callback for Google federation. -->
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>guardian</string>
-			</array>
-		</dict>
-	</array>
-
-	<!-- Firebase Cloud Messaging -->
-	<key>FirebaseAppDelegateProxyEnabled</key>
-	<false/>
-
+	<string>$(IPHONEOS_DEPLOYMENT_TARGET)</string>
 
 	<!-- ═══════════════════════════════════════════════════
 	     PRIVACY USAGE STRINGS — Required or app crashes
@@ -63,9 +43,13 @@
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>Guardian uses your location in the background to provide accurate location in emergency alerts.</string>
 
+	<!-- Microphone — optional loud-sound SOS -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Guardian uses the microphone to detect sustained loud sounds when you enable loud-sound SOS.</string>
+
 	<!-- Motion — for shake and fall detection -->
 	<key>NSMotionUsageDescription</key>
-	<string>Guardian uses motion sensors when you enable shake gestures for emergency alerts.</string>
+	<string>Guardian uses motion sensors to detect shake gestures and falls that may trigger an emergency alert.</string>
 
 	<!-- ═══════════════════════════════════════════════════
 	     BACKGROUND MODES — Critical for safety monitoring
@@ -73,8 +57,26 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
-		<string>fetch</string>
 		<string>remote-notification</string>
+	</array>
+
+	<!-- ═══════════════════════════════════════════════════
+	     Google Maps API Key — injected from xcconfig
+	     ═══════════════════════════════════════════════════ -->
+	<key>GOOGLE_MAPS_API_KEY</key>
+	<string>$(GOOGLE_MAPS_API_KEY)</string>
+	<key>GIDClientID</key>
+	<string>$(GOOGLE_SIGN_IN_CLIENT_ID)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(GOOGLE_SIGN_IN_REVERSED_CLIENT_ID)</string>
+			</array>
+		</dict>
 	</array>
 
 	<!-- ═══════════════════════════════════════════════════

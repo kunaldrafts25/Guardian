@@ -3,13 +3,14 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
-  app_links
+  cloud_firestore
   connectivity_plus
+  firebase_auth
   firebase_core
   flutter_secure_storage_windows
   geolocator_windows
   permission_handler_windows
-  sqlite3_flutter_libs
+  record_windows
   url_launcher_windows
 )
 

@@ -1,0 +1,4 @@
+// Copy to Config.xcconfig and use the values from the iOS Firebase registration.
+GOOGLE_MAPS_API_KEY =
+GOOGLE_SIGN_IN_CLIENT_ID =
+GOOGLE_SIGN_IN_REVERSED_CLIENT_ID =

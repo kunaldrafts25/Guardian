@@ -1,40 +1,65 @@
 import Flutter
 import UIKit
-import FirebaseCore
-import FirebaseMessaging
 import GoogleMaps
+import MessageUI
 
-@main
-@objc class AppDelegate: FlutterAppDelegate {
+@UIApplicationMain
+@objc class AppDelegate: FlutterAppDelegate, MFMessageComposeViewControllerDelegate {
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Configure Firebase
-    if let _ = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") {
-      FirebaseApp.configure()
+    // Initialize Google Maps with API key from Info.plist
+    if let apiKey = Bundle.main.object(forInfoDictionaryKey: "GOOGLE_MAPS_API_KEY") as? String, !apiKey.isEmpty {
+      GMSServices.provideAPIKey(apiKey)
     }
-
-    if let mapsKey = Bundle.main.object(forInfoDictionaryKey: "GOOGLE_MAPS_IOS_API_KEY") as? String,
-       !mapsKey.isEmpty,
-       mapsKey != "NOT_CONFIGURED",
-       !mapsKey.hasPrefix("$(") {
-      GMSServices.provideAPIKey(mapsKey)
-    }
-
-    // Request push notification permissions
-    UNUserNotificationCenter.current().delegate = self
 
     GeneratedPluginRegistrant.register(with: self)
+    if let messenger = registrar(forPlugin: "GuardianEmergencySms")?.messenger() {
+      let signIn = FlutterMethodChannel(name: "com.guardian/sign_in", binaryMessenger: messenger)
+      signIn.setMethodCallHandler { call, result in
+        guard call.method == "isGoogleSignInConfigured" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let info = Bundle.main
+        let clientID = info.object(forInfoDictionaryKey: "GIDClientID") as? String ?? ""
+        let urlTypes = info.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        let reversedID = clientID.split(separator: ".").reversed().joined(separator: ".")
+        result(clientID.hasSuffix(".apps.googleusercontent.com") && schemes.contains(reversedID))
+      }
+      let sms = FlutterMethodChannel(name: "com.guardian/sms", binaryMessenger: messenger)
+      sms.setMethodCallHandler { [weak self] call, result in
+        guard call.method == "composeEmergencySms" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        guard let app = self,
+              let arguments = call.arguments as? [String: String],
+              let phone = arguments["phone"],
+              let message = arguments["message"],
+              phone.range(of: #"^\+?[0-9]{3,15}$"#, options: .regularExpression) != nil,
+              !message.isEmpty,
+              MFMessageComposeViewController.canSendText(),
+              let presenter = app.window?.rootViewController,
+              presenter.presentedViewController == nil else {
+          result(false)
+          return
+        }
+        let composer = MFMessageComposeViewController()
+        composer.recipients = [phone]
+        composer.body = message
+        composer.messageComposeDelegate = app
+        presenter.present(composer, animated: true) { result(true) }
+      }
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  // Forward APNs token to Firebase
-  override func application(
-    _ application: UIApplication,
-    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+  func messageComposeViewController(
+    _ controller: MFMessageComposeViewController, didFinishWith result: MessageComposeResult
   ) {
-    Messaging.messaging().apnsToken = deviceToken
-    super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
+    controller.dismiss(animated: true)
   }
 }
