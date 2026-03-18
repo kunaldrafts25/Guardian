@@ -14,11 +14,11 @@ class NetworkUtils {
     final errorString = error.toString().toLowerCase();
 
     return errorString.contains('socketexception') ||
-        errorString.contains('failed host lookup') ||
-        errorString.contains('connection refused') ||
-        errorString.contains('connection timed out') ||
-        errorString.contains('network is unreachable') ||
-        errorString.contains('no internet');
+           errorString.contains('failed host lookup') ||
+           errorString.contains('connection refused') ||
+           errorString.contains('connection timed out') ||
+           errorString.contains('network is unreachable') ||
+           errorString.contains('no internet');
   }
 
   /// Formats a URL by ensuring it has the correct scheme and path
@@ -96,14 +96,12 @@ class NetworkUtils {
 
     return params.entries
         .where((entry) => entry.value != null)
-        .map((entry) =>
-            '${Uri.encodeComponent(entry.key)}=${Uri.encodeComponent(entry.value.toString())}')
+        .map((entry) => '${Uri.encodeComponent(entry.key)}=${Uri.encodeComponent(entry.value.toString())}')
         .join('&');
   }
 
   /// Builds a URL with base URL, path, and query parameters
-  static String buildUrl(String baseUrl, String path,
-      [Map<String, dynamic>? queryParams]) {
+  static String buildUrl(String baseUrl, String path, [Map<String, dynamic>? queryParams]) {
     // Format the base URL and path
     final formattedUrl = formatUrl(baseUrl, path);
 

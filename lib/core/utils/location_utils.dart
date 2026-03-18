@@ -5,8 +5,9 @@
  */
 
 import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guardian/core/services/maps_service.dart';
 
 class LocationUtils {
   /// Check if location services are enabled
@@ -42,7 +43,7 @@ class LocationUtils {
     }
 
     return await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      desiredAccuracy: LocationAccuracy.high,
     );
   }
 
@@ -80,31 +81,8 @@ class LocationUtils {
 
   /// Get address from position
   static Future<String?> getAddressFromPosition(Position position) async {
-    try {
-      final placemarks = await placemarkFromCoordinates(
-        position.latitude,
-        position.longitude,
-      );
-      if (placemarks.isEmpty) return null;
-
-      final place = placemarks.first;
-      final parts = <String?>[
-        place.name,
-        place.street,
-        place.subLocality,
-        place.locality,
-        place.administrativeArea,
-        place.postalCode,
-        place.country,
-      ]
-          .whereType<String>()
-          .map((value) => value.trim())
-          .where((value) => value.isNotEmpty)
-          .toList();
-
-      return parts.isEmpty ? null : parts.toSet().join(', ');
-    } catch (e) {
-      return null;
-    }
+    return MapsService.getAddressFromCoordinates(
+      LatLng(position.latitude, position.longitude),
+    );
   }
 }

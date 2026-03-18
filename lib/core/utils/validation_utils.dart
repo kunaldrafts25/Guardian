@@ -6,6 +6,18 @@
 
 /// A utility class for validating user input
 class ValidationUtils {
+  static final _phoneSeparators = RegExp(r'[ .()\u00a0\u202f-]');
+  static final _smsNumber = RegExp(r'\+?[0-9]{3,15}');
+
+  /// Reads one recipient from a number with optional visual separators.
+  static String? normalizeSmsRecipient(String? value, {int minimumDigits = 3}) {
+    if (value == null) return null;
+    final number = value.replaceAll(_phoneSeparators, '');
+    if (_smsNumber.matchAsPrefix(number)?.end != number.length) return null;
+    final length = number.startsWith('+') ? number.length - 1 : number.length;
+    return length >= minimumDigits ? number : null;
+  }
+
   /// Validates a name
   static String? validateName(String? value) {
     if (value == null || value.isEmpty) {
@@ -121,6 +133,14 @@ class ValidationUtils {
     return null;
   }
 
+  static String? normalizeEmergencyNumber(String? value) {
+    if (value == null) return null;
+    final number = value.trim().replaceAll(RegExp(r'[ .()\u00A0\u202F-]'), '');
+    return RegExp(r'^(?:[0-9]{2,15}|\+[0-9]{7,15})$').hasMatch(number)
+        ? number
+        : null;
+  }
+
   /// Checks if an email is valid
   static bool isValidEmail(String email) {
     return RegExp(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
@@ -182,9 +202,8 @@ class ValidationUtils {
     if (RegExp(r'^\d{5}(-\d{4})?$').hasMatch(zipCode)) return true;
 
     // Canadian postal code (A1A 1A1)
-    if (RegExp(r'^[A-Za-z]\d[A-Za-z][ -]?\d[A-Za-z]\d$').hasMatch(zipCode)) {
+    if (RegExp(r'^[A-Za-z]\d[A-Za-z][ -]?\d[A-Za-z]\d$').hasMatch(zipCode))
       return true;
-    }
 
     return false;
   }

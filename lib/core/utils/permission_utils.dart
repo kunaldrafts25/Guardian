@@ -4,9 +4,8 @@
  * Contact: kunalsingh2514@gmail.com
  */
 
-import 'package:permission_handler/permission_handler.dart'
-    hide openAppSettings;
-import 'package:permission_handler/permission_handler.dart' as ph
+import 'package:permission_handler/permission_handler.dart';
+import 'package:permission_handler/permission_handler.dart' as settings
     show openAppSettings;
 
 class PermissionUtils {
@@ -35,16 +34,6 @@ class PermissionUtils {
 
   /// Open app settings
   static Future<bool> openAppSettings() async {
-    return ph.openAppSettings();
-  }
-
-  /// Request all permissions needed for the app
-  static Future<Map<Permission, PermissionStatus>>
-      requestAllPermissions() async {
-    return await requestMultiplePermissions([
-      Permission.location,
-      Permission.notification,
-      Permission.sms,
-    ]);
+    return settings.openAppSettings();
   }
 }

@@ -16,7 +16,7 @@ class Logger {
   static const int _levelError = 4;
 
   /// Current log level
-  static int _currentLevel = kDebugMode ? _levelVerbose : _levelInfo;
+  static int _currentLevel = _levelVerbose;
 
   /// Set the current log level
   static void setLogLevel(int level) {
@@ -25,35 +25,35 @@ class Logger {
 
   /// Log a verbose message
   static void verbose(String message) {
-    if (_currentLevel <= _levelVerbose) {
+    if (kDebugMode && _currentLevel <= _levelVerbose) {
       debugPrint('🔍 VERBOSE: $message');
     }
   }
 
   /// Log a debug message
   static void debug(String message) {
-    if (_currentLevel <= _levelDebug) {
+    if (kDebugMode && _currentLevel <= _levelDebug) {
       debugPrint('🐞 DEBUG: $message');
     }
   }
 
   /// Log an info message
   static void info(String message) {
-    if (_currentLevel <= _levelInfo) {
+    if (kDebugMode && _currentLevel <= _levelInfo) {
       debugPrint('ℹ️ INFO: $message');
     }
   }
 
   /// Log a warning message
   static void warning(String message) {
-    if (_currentLevel <= _levelWarning) {
+    if (kDebugMode && _currentLevel <= _levelWarning) {
       debugPrint('⚠️ WARNING: $message');
     }
   }
 
   /// Log an error message
   static void error(String message, [dynamic error, StackTrace? stackTrace]) {
-    if (_currentLevel <= _levelError) {
+    if (kDebugMode && _currentLevel <= _levelError) {
       debugPrint('❌ ERROR: $message');
       if (error != null) {
         debugPrint('Error details: $error');

@@ -21,8 +21,7 @@ class DateUtils {
   }
 
   /// Formats a date and time using the specified format (default: dd/MM/yyyy HH:mm)
-  static String formatDateTime(DateTime? dateTime,
-      {String format = 'dd/MM/yyyy HH:mm'}) {
+  static String formatDateTime(DateTime? dateTime, {String format = 'dd/MM/yyyy HH:mm'}) {
     if (dateTime == null) return '';
     return DateFormat(format).format(dateTime);
   }
@@ -83,18 +82,14 @@ class DateUtils {
     if (date == null) return false;
 
     final now = DateTime.now();
-    return date.year == now.year &&
-        date.month == now.month &&
-        date.day == now.day;
+    return date.year == now.year && date.month == now.month && date.day == now.day;
   }
 
   /// Checks if two dates are the same day
   static bool isSameDay(DateTime? date1, DateTime? date2) {
     if (date1 == null || date2 == null) return false;
 
-    return date1.year == date2.year &&
-        date1.month == date2.month &&
-        date1.day == date2.day;
+    return date1.year == date2.year && date1.month == date2.month && date1.day == date2.day;
   }
 
   /// Gets the difference in days between two dates

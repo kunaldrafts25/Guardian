@@ -5,24 +5,33 @@
  * User Model
  */
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:guardian/core/utils/validation_utils.dart';
+
 /// Location mode enum for privacy settings
 enum LocationMode {
-  ghost, // Location only during SOS
-  smart, // Auto-activate at night/risky moments
-  guardian, // Always on
-}
+  ghost('Ghost Mode', 'Pause automatic Safe Zone monitoring'),
+  smart('Smart Mode', 'Monitor Safe Zones from 10 PM to 6 AM while open'),
+  guardian('Guardian Mode', 'Monitor Safe Zones whenever Guardian is open');
 
-/// Trust rank based on points
-enum TrustRank {
-  watcher, // 0-49 points
-  walker, // 50-199 points
-  responder, // 200-499 points
-  sentinel, // 500-999 points
-  guardianAngel, // 1000+ points
+  const LocationMode(this.label, this.description);
+
+  final String label;
+  final String description;
 }
 
 /// Emergency contact model
 class EmergencyContact {
+  /// Keeps the first contact for each equivalent SMS recipient, in input order.
+  static List<EmergencyContact> distinctSmsRecipients(
+      Iterable<EmergencyContact> contacts) {
+    final seen = <String>{};
+    return contacts.where((contact) {
+      final number = ValidationUtils.normalizeSmsRecipient(contact.phone);
+      return number == null || seen.add(number);
+    }).toList();
+  }
+
   final String id;
   final String name;
   final String phone;
@@ -42,10 +51,8 @@ class EmergencyContact {
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
       phone: json['phone'] as String? ?? '',
-      relation:
-          json['relation'] as String? ?? json['relationship'] as String? ?? '',
-      isPrimary:
-          json['is_primary'] as bool? ?? json['isPrimary'] as bool? ?? false,
+      relation: json['relation'] as String? ?? '',
+      isPrimary: json['isPrimary'] as bool? ?? false,
     );
   }
 
@@ -54,7 +61,7 @@ class EmergencyContact {
         'name': name,
         'phone': phone,
         'relation': relation,
-        'is_primary': isPrimary,
+        'isPrimary': isPrimary,
       };
 
   EmergencyContact copyWith({
@@ -80,13 +87,8 @@ class UserModel {
   final String phoneNumber;
   final String? displayName;
   final String? photoUrl;
-  final int trustScore;
-  final TrustRank trustRank;
   final LocationMode locationMode;
   final List<EmergencyContact> emergencyContacts;
-  final int helpedCount;
-  final int sosUsedCount;
-  final int walkSessionsCount;
   final bool isPhoneVerified;
   final bool isIdVerified;
   final DateTime createdAt;
@@ -97,18 +99,19 @@ class UserModel {
     required this.phoneNumber,
     this.displayName,
     this.photoUrl,
-    this.trustScore = 0,
-    this.trustRank = TrustRank.watcher,
     this.locationMode = LocationMode.smart,
     this.emergencyContacts = const [],
-    this.helpedCount = 0,
-    this.sosUsedCount = 0,
-    this.walkSessionsCount = 0,
-    this.isPhoneVerified = true,
+    this.isPhoneVerified = false,
     this.isIdVerified = false,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  /// Create from Firestore document
+  factory UserModel.fromFirestore(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    return UserModel.fromJson(data, doc.id);
+  }
 
   /// Create from JSON
   factory UserModel.fromJson(Map<String, dynamic> json, String uid) {
@@ -122,44 +125,29 @@ class UserModel {
       phoneNumber: json['phoneNumber'] as String? ?? '',
       displayName: json['displayName'] as String?,
       photoUrl: json['photoUrl'] as String?,
-      trustScore: json['trustScore'] as int? ?? 0,
-      trustRank: TrustRank.values.firstWhere(
-        (e) => e.name == json['trustRank'],
-        orElse: () => TrustRank.watcher,
-      ),
       locationMode: LocationMode.values.firstWhere(
         (e) => e.name == json['locationMode'],
         orElse: () => LocationMode.smart,
       ),
       emergencyContacts: contacts,
-      helpedCount: json['helpedCount'] as int? ?? 0,
-      sosUsedCount: json['sosUsedCount'] as int? ?? 0,
-      walkSessionsCount: json['walkSessionsCount'] as int? ?? 0,
-      isPhoneVerified: json['isPhoneVerified'] as bool? ?? true,
+      isPhoneVerified: json['isPhoneVerified'] as bool? ?? false,
       isIdVerified: json['isIdVerified'] as bool? ?? false,
-      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
-          DateTime.now(),
-      updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ??
-          DateTime.now(),
+      createdAt: (json['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      updatedAt: (json['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
     );
   }
 
-  /// Convert to transport-safe JSON.
+  /// Convert to JSON for Firestore
   Map<String, dynamic> toJson() => {
         'phoneNumber': phoneNumber,
         'displayName': displayName,
         'photoUrl': photoUrl,
-        'trustScore': trustScore,
-        'trustRank': trustRank.name,
         'locationMode': locationMode.name,
         'emergencyContacts': emergencyContacts.map((e) => e.toJson()).toList(),
-        'helpedCount': helpedCount,
-        'sosUsedCount': sosUsedCount,
-        'walkSessionsCount': walkSessionsCount,
         'isPhoneVerified': isPhoneVerified,
         'isIdVerified': isIdVerified,
-        'createdAt': createdAt.toUtc().toIso8601String(),
-        'updatedAt': updatedAt.toUtc().toIso8601String(),
+        'createdAt': Timestamp.fromDate(createdAt),
+        'updatedAt': Timestamp.fromDate(updatedAt),
       };
 
   /// Copy with modifications
@@ -168,13 +156,8 @@ class UserModel {
     String? phoneNumber,
     String? displayName,
     String? photoUrl,
-    int? trustScore,
-    TrustRank? trustRank,
     LocationMode? locationMode,
     List<EmergencyContact>? emergencyContacts,
-    int? helpedCount,
-    int? sosUsedCount,
-    int? walkSessionsCount,
     bool? isPhoneVerified,
     bool? isIdVerified,
     DateTime? createdAt,
@@ -185,58 +168,12 @@ class UserModel {
       phoneNumber: phoneNumber ?? this.phoneNumber,
       displayName: displayName ?? this.displayName,
       photoUrl: photoUrl ?? this.photoUrl,
-      trustScore: trustScore ?? this.trustScore,
-      trustRank: trustRank ?? this.trustRank,
       locationMode: locationMode ?? this.locationMode,
       emergencyContacts: emergencyContacts ?? this.emergencyContacts,
-      helpedCount: helpedCount ?? this.helpedCount,
-      sosUsedCount: sosUsedCount ?? this.sosUsedCount,
-      walkSessionsCount: walkSessionsCount ?? this.walkSessionsCount,
       isPhoneVerified: isPhoneVerified ?? this.isPhoneVerified,
       isIdVerified: isIdVerified ?? this.isIdVerified,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
-  }
-
-  /// Calculate trust rank from score
-  static TrustRank calculateRank(int score) {
-    if (score >= 1000) return TrustRank.guardianAngel;
-    if (score >= 500) return TrustRank.sentinel;
-    if (score >= 200) return TrustRank.responder;
-    if (score >= 50) return TrustRank.walker;
-    return TrustRank.watcher;
-  }
-
-  /// Points needed for next rank
-  int get pointsToNextRank {
-    switch (trustRank) {
-      case TrustRank.watcher:
-        return 50 - trustScore;
-      case TrustRank.walker:
-        return 200 - trustScore;
-      case TrustRank.responder:
-        return 500 - trustScore;
-      case TrustRank.sentinel:
-        return 1000 - trustScore;
-      case TrustRank.guardianAngel:
-        return 0; // Max rank
-    }
-  }
-
-  /// Display name for trust rank
-  String get trustRankDisplayName {
-    switch (trustRank) {
-      case TrustRank.watcher:
-        return 'Watcher';
-      case TrustRank.walker:
-        return 'Walker';
-      case TrustRank.responder:
-        return 'Responder';
-      case TrustRank.sentinel:
-        return 'Sentinel';
-      case TrustRank.guardianAngel:
-        return 'Guardian Angel';
-    }
   }
 }

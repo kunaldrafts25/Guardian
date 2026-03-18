@@ -5,6 +5,8 @@
  * SafeZone Model - Represents a safe location
  */
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 /// Safe zone type
 enum SafeZoneType {
   home,
@@ -24,6 +26,7 @@ class SafeZone {
   final SafeZoneType type;
   final bool isActive;
   final bool notifyOnExit;
+  final bool autoGuardianMode; // Enable Guardian mode when leaving
   final DateTime createdAt;
 
   const SafeZone({
@@ -34,30 +37,52 @@ class SafeZone {
     this.radius = 200, // Default 200m radius
     this.type = SafeZoneType.custom,
     this.isActive = true,
-    this.notifyOnExit = true,
+    this.notifyOnExit = false,
+    this.autoGuardianMode = false,
     required this.createdAt,
   });
 
+  /// Create from Firestore document
+  factory SafeZone.fromFirestore(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    return SafeZone.fromJson(data, doc.id);
+  }
+
   /// Create from JSON
   factory SafeZone.fromJson(Map<String, dynamic> json, String id) {
+    final latitude = json['latitude'];
+    final longitude = json['longitude'];
+    final radius = json['radius'] ?? 200;
+    if (latitude is! num ||
+        !latitude.isFinite ||
+        latitude.abs() > 90 ||
+        longitude is! num ||
+        !longitude.isFinite ||
+        longitude.abs() > 180 ||
+        radius is! num ||
+        !radius.isFinite ||
+        radius <= 0) {
+      throw const FormatException(
+          'Invalid saved Safe Zone coordinates or radius.');
+    }
     return SafeZone(
       id: id,
       name: json['name'] as String? ?? '',
-      latitude: (json['latitude'] as num?)?.toDouble() ?? 0,
-      longitude: (json['longitude'] as num?)?.toDouble() ?? 0,
-      radius: (json['radius'] as num?)?.toDouble() ?? 200,
+      latitude: latitude.toDouble(),
+      longitude: longitude.toDouble(),
+      radius: radius.toDouble(),
       type: SafeZoneType.values.firstWhere(
         (e) => e.name == json['type'],
         orElse: () => SafeZoneType.custom,
       ),
       isActive: json['isActive'] as bool? ?? true,
-      notifyOnExit: json['notifyOnExit'] as bool? ?? true,
-      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
-          DateTime.now(),
+      notifyOnExit: json['notifyOnExit'] as bool? ?? false,
+      autoGuardianMode: json['autoGuardianMode'] as bool? ?? false,
+      createdAt: (json['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
     );
   }
 
-  /// Convert to transport-safe JSON.
+  /// Convert to JSON for Firestore
   Map<String, dynamic> toJson() => {
         'name': name,
         'latitude': latitude,
@@ -66,7 +91,8 @@ class SafeZone {
         'type': type.name,
         'isActive': isActive,
         'notifyOnExit': notifyOnExit,
-        'createdAt': createdAt.toUtc().toIso8601String(),
+        'autoGuardianMode': autoGuardianMode,
+        'createdAt': Timestamp.fromDate(createdAt),
       };
 
   /// Copy with modifications
@@ -79,6 +105,7 @@ class SafeZone {
     SafeZoneType? type,
     bool? isActive,
     bool? notifyOnExit,
+    bool? autoGuardianMode,
     DateTime? createdAt,
   }) {
     return SafeZone(
@@ -90,6 +117,7 @@ class SafeZone {
       type: type ?? this.type,
       isActive: isActive ?? this.isActive,
       notifyOnExit: notifyOnExit ?? this.notifyOnExit,
+      autoGuardianMode: autoGuardianMode ?? this.autoGuardianMode,
       createdAt: createdAt ?? this.createdAt,
     );
   }

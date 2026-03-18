@@ -60,10 +60,9 @@ class ErrorDisplay extends StatelessWidget {
             const SizedBox(height: 16.0),
             Text(
               message,
-              style: messageStyle ??
-                  AppTextStyles.bodyLarge.copyWith(
-                    color: AppColors.textPrimary,
-                  ),
+              style: messageStyle ?? AppTextStyles.bodyLarge.copyWith(
+                color: AppColors.textPrimary,
+              ),
               textAlign: TextAlign.center,
             ),
             if (onRetry != null) ...[
