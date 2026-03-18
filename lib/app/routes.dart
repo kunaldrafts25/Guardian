@@ -13,25 +13,43 @@ abstract class Routes {
 
   // Auth
   static const login = '/auth/login';
-  static const profileSetup = '/auth/login/profile-setup';
+  static const signup = '/auth/signup';
+  static const deleteAccount = '/delete-account';
+
+  static String afterSignIn(Uri uri) {
+    final destination = uri.queryParameters['returnTo'];
+    if (_privateDestinations.contains(destination)) return destination!;
+    if (uri.queryParameters['deleteAccount'] == '1') return deleteAccount;
+    if (uri.queryParameters['nearbyHelp'] == '1') return nearbyHelp;
+    return dashboard;
+  }
+
+  static String loginFor(String path) =>
+      Uri(path: login, queryParameters: {'returnTo': path}).toString();
+
+  static const _privateDestinations = {
+    deleteAccount,
+    nearbyHelp,
+    contacts,
+    map,
+    settings,
+    sosSettings,
+    profile,
+    safeZones,
+    quickActions,
+  };
 
   // Main
   static const dashboard = '/dashboard';
+  static const nearbyHelp = '/nearby-help';
   static const emergency = '/emergency';
   static const contacts = '/contacts';
   static const map = '/map';
   static const settings = '/settings';
   static const sosSettings = '/settings/sos';
-  static const sessions = '/settings/sessions';
   static const profile = '/profile';
 
   // Features
   static const safeZones = '/safe-zones';
-  static const trustProfile = '/trust';
-  static const safeSpots = '/safe-spots';
   static const quickActions = '/quick-actions';
-  static const responderInbox = '/responder/inbox';
-  static const responderMission = '/responder/mission';
-  static const incidentTimeline = '/incidents';
-  static const readiness = '/readiness';
 }

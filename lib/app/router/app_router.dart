@@ -9,14 +9,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:guardian/app/routes.dart';
+import 'package:guardian/features/community/presentation/screens/nearby_help_screen.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:guardian/core/providers/emergency_provider.dart';
 
 // Splash Screen
 import 'package:guardian/features/splash/presentation/screens/splash_screen.dart';
 
 // Auth Screens
 import 'package:guardian/features/auth/presentation/screens/login_screen.dart';
-import 'package:guardian/features/auth/presentation/screens/profile_setup_screen.dart';
+import 'package:guardian/features/auth/presentation/screens/signup_screen.dart';
 
 // Onboarding
 import 'package:guardian/features/onboarding/presentation/screens/onboarding_screen.dart';
@@ -24,7 +26,6 @@ import 'package:guardian/features/onboarding/presentation/screens/onboarding_scr
 // Main Screens
 import 'package:guardian/features/dashboard/presentation/screens/dashboard_screen.dart';
 import 'package:guardian/features/emergency/presentation/screens/emergency_screen.dart';
-import 'package:guardian/features/emergency/presentation/screens/incident_timeline_screen.dart';
 import 'package:guardian/features/contacts/presentation/screens/contacts_screen.dart';
 import 'package:guardian/features/map/presentation/screens/map_screen.dart';
 import 'package:guardian/features/settings/presentation/screens/settings_screen.dart';
@@ -32,50 +33,61 @@ import 'package:guardian/features/profile/presentation/screens/profile_screen.da
 import 'package:guardian/features/safezone/presentation/screens/safe_zones_screen.dart';
 import 'package:guardian/features/quickactions/presentation/screens/quick_actions_screen.dart';
 import 'package:guardian/features/settings/presentation/screens/sos_settings_screen.dart';
-import 'package:guardian/features/settings/presentation/screens/sessions_screen.dart';
-import 'package:guardian/features/settings/presentation/screens/readiness_screen.dart';
-import 'package:guardian/features/responder/presentation/screens/mission_screen.dart';
-import 'package:guardian/features/responder/presentation/screens/responder_inbox_screen.dart';
+import 'package:guardian/features/settings/presentation/screens/account_deletion_screen.dart';
+
+const _legacyProfileSetup = 'profile-setup';
 
 /// Provider for the app router
 final appRouterProvider = Provider<GoRouter>((ref) {
-  // Watch auth state for redirect decisions
-  final authState = ref.watch(authStateProvider);
+  final refresh = ValueNotifier<int>(0);
+  ref.listen(authStateProvider, (_, __) => refresh.value++);
+  ref.onDispose(refresh.dispose);
 
-  return GoRouter(
+  final router = GoRouter(
     initialLocation: Routes.splash,
+    refreshListenable: refresh,
     debugLogDiagnostics:
         false, // Never log routes in production (contains sensitive navigation)
 
     // Redirect logic based on auth state
     redirect: (context, state) {
+      if (state.topRoute == null) return null;
+      final authState = ref.read(authStateProvider);
       final isLoggedIn = authState.valueOrNull != null;
       final isGoingToAuth = state.matchedLocation.startsWith('/auth');
       final isGoingToSplash = state.matchedLocation == Routes.splash;
       final isGoingToOnboarding = state.matchedLocation == Routes.onboarding;
-      // Keep the splash screen visible while the persisted auth session is
-      // being restored. Private routes must never be reachable anonymously.
-      if (authState.isLoading) {
-        return isGoingToSplash ? null : Routes.splash;
-      }
+      final isGoingToDashboard = state.matchedLocation == Routes.dashboard ||
+          state.matchedLocation == Routes.emergency;
 
-      // Splash, onboarding, and authentication are the only public routes.
-      if (isGoingToSplash || isGoingToOnboarding || isGoingToAuth) {
-        if (isLoggedIn && isGoingToAuth) {
-          return Routes.dashboard;
-        }
+      // Keep the emergency tools and public entry points available to guests.
+      if (isGoingToDashboard ||
+          isGoingToSplash ||
+          isGoingToOnboarding ||
+          state.matchedLocation == Routes.deleteAccount) {
         return null;
       }
 
-      // Redirect every private route to login when there is no session.
-      if (!isLoggedIn) {
-        return Routes.login;
+      // Redirect to login if not authenticated and trying to access private sub-routes
+      if (!isLoggedIn && !isGoingToAuth) {
+        if (authState.isLoading) return null;
+        return Routes.loginFor(state.matchedLocation);
+      }
+
+      if (isLoggedIn &&
+          isGoingToAuth &&
+          state.matchedLocation != '${Routes.login}/$_legacyProfileSetup') {
+        return Routes.afterSignIn(state.uri);
       }
 
       return null;
     },
 
     routes: [
+      GoRoute(
+        path: Routes.deleteAccount,
+        builder: (context, state) => const AccountDeletionScreen(),
+      ),
       // Splash
       GoRoute(
         path: Routes.splash,
@@ -97,40 +109,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const LoginScreen(),
         routes: [
           GoRoute(
-            path: 'profile-setup',
+            path: _legacyProfileSetup,
             name: 'profile-setup',
-            builder: (context, state) => const ProfileSetupScreen(),
+            redirect: (context, state) => Routes.profile,
           ),
         ],
       ),
 
-      // Critical journeys deliberately live outside the navigation shell.
-      // Bottom navigation must never compete with an active incident or
-      // responder mission.
+      // Signup Route
       GoRoute(
-        path: Routes.emergency,
-        name: 'emergency',
-        builder: (context, state) => const EmergencyScreen(),
-      ),
-      GoRoute(
-        path: '${Routes.incidentTimeline}/:incidentId',
-        name: 'incident-timeline',
-        builder: (context, state) => IncidentTimelineScreen(
-          incidentId: state.pathParameters['incidentId']!,
-        ),
-      ),
-      GoRoute(
-        path: '${Routes.responderMission}/:missionId',
-        name: 'responder-mission',
-        builder: (context, state) => MissionScreen(
-          missionId: state.pathParameters['missionId']!,
-        ),
+        path: Routes.signup,
+        name: 'signup',
+        builder: (context, state) => const SignupScreen(),
       ),
 
       // Main App Shell
       ShellRoute(
         builder: (context, state, child) {
-          return MainShell(child: child);
+          return MainShell(
+              onEmergencyScreen: state.uri.path == Routes.emergency,
+              child: child);
         },
         routes: [
           // Dashboard (Home)
@@ -138,6 +136,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             path: Routes.dashboard,
             name: 'dashboard',
             builder: (context, state) => const DashboardScreen(),
+          ),
+
+          GoRoute(
+            path: Routes.nearbyHelp,
+            name: 'nearby-help',
+            builder: (context, state) => const NearbyHelpScreen(),
+          ),
+          // Emergency
+          GoRoute(
+            path: Routes.emergency,
+            name: 'emergency',
+            builder: (context, state) => const EmergencyScreen(),
           ),
 
           // Contacts
@@ -168,18 +178,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             builder: (context, state) => const SosSettingsScreen(),
           ),
 
-          GoRoute(
-            path: Routes.sessions,
-            name: 'sessions',
-            builder: (context, state) => const SessionsScreen(),
-          ),
-
-          GoRoute(
-            path: Routes.readiness,
-            name: 'readiness',
-            builder: (context, state) => const ReadinessScreen(),
-          ),
-
           // Profile
           GoRoute(
             path: Routes.profile,
@@ -200,35 +198,85 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             name: 'quick-actions',
             builder: (context, state) => const QuickActionsScreen(),
           ),
-
-          GoRoute(
-            path: Routes.responderInbox,
-            name: 'responder-inbox',
-            builder: (context, state) => const ResponderInboxScreen(),
-          ),
         ],
       ),
     ],
 
     errorBuilder: (context, state) => Scaffold(
-      body: Center(
-        child: Text('Page not found: ${state.error}'),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Page not found'),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () => context.go(Routes.emergency),
+                  child: const Text('Open emergency tools'),
+                ),
+                TextButton(
+                  onPressed: () => context.go(Routes.dashboard),
+                  child: const Text('Go home'),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     ),
   );
+  ref.onDispose(router.dispose);
+  return router;
 });
 
 /// Main shell with bottom navigation
-class MainShell extends StatelessWidget {
+class MainShell extends ConsumerWidget {
   final Widget child;
+  final bool onEmergencyScreen;
 
-  const MainShell({super.key, required this.child});
+  const MainShell(
+      {super.key, required this.child, required this.onEmergencyScreen});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final countdown = onEmergencyScreen
+        ? null
+        : ref.watch(emergencyProvider.select(
+            (state) =>
+                state.countdownSource == null ? null : state.countdownSeconds,
+          ));
     return Scaffold(
       body: child,
-      bottomNavigationBar: const MainBottomNavigation(),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (countdown != null)
+            Material(
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                        child: Semantics(
+                      liveRegion: true,
+                      child: Text('Sending SOS in $countdown seconds'),
+                    )),
+                    TextButton(
+                      onPressed:
+                          ref.read(emergencyProvider.notifier).cancelCountdown,
+                      child: const Text('Cancel countdown'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          const MainBottomNavigation(),
+        ],
+      ),
     );
   }
 }
@@ -279,7 +327,7 @@ class MainBottomNavigation extends ConsumerWidget {
         NavigationDestination(
           icon: Icon(Icons.people_outline),
           selectedIcon: Icon(Icons.people),
-          label: 'Circle',
+          label: 'Contacts',
         ),
         NavigationDestination(
           icon: Icon(Icons.settings_outlined),

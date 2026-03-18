@@ -1,122 +1,146 @@
-import 'package:guardian/core/services/backend_health_service.dart';
-/*
- * Guardian — Application Entry Point
- * v3.0 — AWS-First Stack
- *
- * Service Priority:
- *   Auth:       AWS Cognito (via AwsAuthService) — primary
- *   Database:   AWS DynamoDB (via backend API)  — primary
- *   Push:       AWS SNS (via backend API)        — primary
- *   AI:         Amazon Bedrock Claude            — primary
- *   Maps:       OpenStreetMap (free, no key)     — primary
- *   Transport:  Firebase Messaging device integration behind Amazon SNS
- */
+import 'dart:async';
 
-import 'dart:io';
-import 'dart:convert';
+import 'package:firebase_app_check/firebase_app_check.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:guardian/core/services/aws_auth_service.dart';
-import 'package:guardian/core/services/aws_sns_service.dart';
-import 'package:guardian/core/services/safety_service_bridge.dart';
 import 'package:guardian/core/services/power_optimization_service.dart';
-import 'package:guardian/core/services/firebase_runtime_options.dart';
+import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/utils/logger.dart';
+import 'package:guardian/features/emergency/presentation/screens/startup_emergency_screen.dart';
 import 'app/app.dart';
+import 'firebase_options.dart';
 
-import 'package:firebase_messaging/firebase_messaging.dart';
-
-/// Background push handler for Firebase Messaging delivery callbacks.
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await FirebaseRuntimeOptions.initialize();
-  Logger.info('Background push received: ${message.messageId}');
-  final title = message.notification?.title ??
-      message.data['title'] as String? ??
-      'Guardian Emergency Alert';
-  final body = message.notification?.body ??
-      message.data['body'] as String? ??
-      'Open Guardian to view emergency dispatch.';
-  final payload = jsonEncode(message.data);
-  await AwsSnsService.showLocalNotification(
-    title: title,
-    body: body,
-    payload: payload,
-    id: message.hashCode,
-  );
+  await initializeFirebase();
 }
 
-/// Global navigator key — used for deep-navigation from notifications
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Portrait-only for safety app (better one-handed use)
-  await SystemChrome.setPreferredOrientations([
+  unawaited(SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
-  ]);
+  ]).catchError((Object error) {
+    Logger.warning('Could not set the preferred orientation: $error');
+  }));
 
-  // ─── AWS Services (Primary Stack) ─────────────────────────────────────────
+  runApp(GuardianStartup(
+    startup: _startGuardian(),
+    retryStartup: _startGuardian,
+    readyApp: const ProviderScope(child: GuardianApp()),
+    openDialer: (number) =>
+        SosService.instance.callEmergencyServices(number: number),
+  ));
+}
 
-  // 1. Restore cached AWS Cognito session (instant, no network needed)
-  await AwsAuthService.instance.initialize();
-  Logger.info('AWS Auth: restored=${AwsAuthService.instance.isSignedIn}');
+class GuardianStartup extends StatefulWidget {
+  const GuardianStartup({
+    super.key,
+    required this.startup,
+    required this.readyApp,
+    required this.openDialer,
+    this.retryStartup,
+  });
 
-  // 2. Verify backend connectivity (non-blocking)
-  _checkBackendConnectivity();
+  final Future<void> startup;
+  final Widget readyApp;
+  final Future<bool> Function(String) openDialer;
+  final Future<void> Function()? retryStartup;
 
-  // ─── Firebase Messaging device integration ─────────────────────────────
+  @override
+  State<GuardianStartup> createState() => _GuardianStartupState();
+}
 
-  try {
-    await FirebaseRuntimeOptions.initialize();
-    FirebaseMessaging.onBackgroundMessage(
-      _firebaseMessagingBackgroundHandler,
-    );
-    await AwsSnsService.initialize();
-  } catch (e) {
-    // Firebase failure does NOT stop the app — AWS is primary
-    Logger.warning(
-      'Push transport is not configured. Add native Firebase configuration '
-      'or provide Firebase dart-defines: $e',
-    );
+class _GuardianStartupState extends State<GuardianStartup> {
+  bool _choosingNumber = false;
+  late Future<void> _startup = widget.startup;
+
+  @override
+  void didUpdateWidget(covariant GuardianStartup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.startup != widget.startup) _startup = widget.startup;
   }
 
-  // ─── Platform Services ───────────────────────────────────────────────────
+  @override
+  Widget build(BuildContext context) => FutureBuilder<void>(
+        future: _startup,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.done &&
+              !snapshot.hasError &&
+              !_choosingNumber) {
+            return widget.readyApp;
+          }
+          return MaterialApp(
+            home: StartupEmergencyScreen(
+              preparing: !snapshot.hasError ||
+                  snapshot.connectionState != ConnectionState.done,
+              openDialer: widget.openDialer,
+              onRetry: snapshot.connectionState == ConnectionState.done &&
+                      snapshot.hasError &&
+                      widget.retryStartup != null
+                  ? () => setState(() {
+                        _startup = widget.retryStartup!();
+                      })
+                  : null,
+              onDialerActive: (active) {
+                if (mounted) setState(() => _choosingNumber = active);
+              },
+            ),
+          );
+        },
+      );
+}
 
-  // Start safety foreground service (Android only — keeps GPS alive in background)
-  if (!kIsWeb && Platform.isAndroid) {
+Future<void> _startGuardian() async {
+  try {
+    await initializeFirebase().timeout(const Duration(seconds: 10));
+  } catch (error) {
+    Logger.error('Firebase configuration failed', error);
+    rethrow;
+  }
+
+  if (!kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS)) {
+    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+  }
+
+  if (const bool.fromEnvironment('GUARDIAN_ENABLE_APP_CHECK')) {
+    const webSiteKey = String.fromEnvironment('GUARDIAN_RECAPTCHA_SITE_KEY');
     try {
-      await SafetyServiceBridge().startService();
-      Logger.info('Safety foreground service started');
-    } catch (e) {
-      Logger.warning('Safety service start failed (non-critical): $e');
+      await FirebaseAppCheck.instance
+          .activate(
+            webProvider: kIsWeb && webSiteKey.isNotEmpty
+                ? ReCaptchaEnterpriseProvider(webSiteKey)
+                : null,
+            androidProvider: AndroidProvider.playIntegrity,
+            appleProvider: AppleProvider.deviceCheck,
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (error) {
+      Logger.warning('App Check initialization failed: ${error.runtimeType}');
     }
   }
 
-  // Start power optimization service (sensor duty-cycling)
   if (!kIsWeb) {
     try {
-      await PowerOptimizationService.instance.initialize();
-      Logger.info('Power optimization service started');
+      await PowerOptimizationService.instance
+          .initialize()
+          .timeout(const Duration(seconds: 3));
     } catch (e) {
       Logger.warning('Power optimization init failed: $e');
     }
   }
-
-  // ─── Launch App ──────────────────────────────────────────────────────────
-
-  runApp(const ProviderScope(child: GuardianApp()));
 }
 
-/// Ping backend to verify connectivity — non-blocking, logged only.
-void _checkBackendConnectivity() async {
-  try {
-    final state = await BackendHealthService.instance.checkHealth();
-    Logger.info(
-        'Backend connectivity: status=${state.status.name} reachability=${state.apiReachable}');
-  } catch (e) {
-    Logger.warning('Backend connectivity check failed: $e');
-  }
+Future<FirebaseApp> initializeFirebase() {
+  final options = DefaultFirebaseOptions.currentPlatform;
+  return options.apiKey.isEmpty && !kIsWeb
+      ? Firebase.initializeApp()
+      : Firebase.initializeApp(options: options);
 }

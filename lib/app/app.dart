@@ -2,18 +2,27 @@
  * Guardian — Main Application Widget
  */
 
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:guardian/app/routes.dart';
+import 'package:guardian/core/services/fcm_service.dart';
+import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:guardian/core/services/nearby_help_service.dart';
+import 'package:guardian/core/services/connectivity_orchestrator.dart';
+import 'package:guardian/core/services/sos_service.dart';
+import 'package:guardian/core/services/nearby_help_pending_actions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:guardian/app/router/app_router.dart';
 import 'package:guardian/app/theme/app_theme.dart';
 import 'package:guardian/core/providers/settings_provider.dart';
+import 'package:guardian/core/providers/safe_zone_provider.dart';
+import 'package:guardian/core/providers/check_in_provider.dart';
+import 'package:guardian/core/providers/emergency_provider.dart';
 import 'package:guardian/core/providers/sos_trigger_provider.dart';
-import 'package:guardian/core/services/offline_sync_service.dart';
-import 'package:guardian/core/services/aws_sns_service.dart';
+import 'package:guardian/core/providers/sos_settings_provider.dart';
 
 class GuardianApp extends ConsumerStatefulWidget {
-  /// Global navigator key — required for FCM notification-tap navigation
   const GuardianApp({super.key});
 
   @override
@@ -21,26 +30,86 @@ class GuardianApp extends ConsumerStatefulWidget {
 }
 
 class _GuardianAppState extends ConsumerState<GuardianApp> {
+  final _messages = GlobalKey<ScaffoldMessengerState>();
+  late final AppLifecycleListener _lifecycle;
+  StreamSubscription<ConnectivityLayer>? _nearbyConnection;
+  StreamSubscription<String>? _pushTokenChanges;
   @override
   void initState() {
     super.initState();
+    ref.listenManual(currentUserProvider.select((user) => user?.uid), (_, uid) {
+      if (uid != null) unawaited(NearbyHelpService.syncPushRegistration());
+    }, fireImmediately: true);
+    ref.listenManual(checkInProvider, (_, __) {});
+    ref.listenManual(emergencyProvider.select((state) => state.countdownSource),
+        (_, source) {
+      if (source != null && mounted)
+        ref.read(appRouterProvider).go(Routes.emergency);
+    });
+    ref.listenManual(safeZoneProvider, (_, __) {});
+    _lifecycle = AppLifecycleListener(onHide: () {
+      ref.read(safeZoneProvider.notifier).setForeground(false);
+      ref.read(sosTriggerProvider.notifier).setSensorsVisible(false);
+    }, onResume: () {
+      ref.read(checkInProvider.notifier).refresh();
+      ref.read(safeZoneProvider.notifier).setForeground(true);
+      ref.read(sosTriggerProvider.notifier).setSensorsVisible(true);
+      unawaited(ref.read(sosSettingsProvider.notifier).refreshHardwareStatus());
+      unawaited(NearbyHelpService.syncPushRegistration());
+      unawaited(ref.read(nearbyHelpClosuresProvider).flush());
+      unawaited(ref.read(nearbyHelpOptOutsProvider).flush());
+      unawaited(SosService.instance.retryNearbyHelp(automatic: true));
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(FcmService.initialize(() {
+        if (mounted) ref.read(appRouterProvider).go(Routes.nearbyHelp);
+      }, onForegroundWebAlert: () {
+        if (!mounted) return;
+        _messages.currentState?.showSnackBar(SnackBar(
+          content: const Text('Nearby help requested'),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => ref.read(appRouterProvider).go(Routes.nearbyHelp),
+          ),
+        ));
+      }));
+      _pushTokenChanges = FcmService.tokenChanges.listen(
+        (token) => unawaited(
+            NearbyHelpService.syncPushRegistration(refreshedToken: token)),
+        onError: (Object error) =>
+            unawaited(NearbyHelpService.syncPushRegistration()),
+      );
       // Initialize shake-detection SOS trigger
       ref.read(sosTriggerProvider);
-      // Start offline sync watcher — sends queued alerts when connectivity returns
-      ref.read(offlineSyncProvider);
+      ref.read(nearbyHelpClosuresProvider);
+      ref.read(nearbyHelpOptOutsProvider);
+      _nearbyConnection =
+          ref.read(connectivityProvider).connectivityStream.listen((layer) {
+        if (layer.canReachFirebase) {
+          unawaited(SosService.instance.retryNearbyHelp(automatic: true));
+          unawaited(NearbyHelpService.syncPushRegistration());
+        }
+      });
     });
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _nearbyConnection?.cancel();
+    _pushTokenChanges?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
-    AwsSnsService.configureNavigation(router.go);
     final themeMode = ref.watch(themeModeProvider);
-    final locale = ref.watch(localeProvider);
 
     return MaterialApp.router(
       title: 'Guardian',
+      scaffoldMessengerKey: _messages,
       debugShowCheckedModeBanner: false,
 
       // Theme
@@ -52,15 +121,7 @@ class _GuardianAppState extends ConsumerState<GuardianApp> {
       routerConfig: router,
 
       // Localization
-      locale: locale,
-      supportedLocales: const [
-        Locale('en', 'US'),
-        Locale('hi', 'IN'),
-        Locale('ta', 'IN'),
-        Locale('te', 'IN'),
-        Locale('bn', 'IN'),
-        Locale('mr', 'IN'),
-      ],
+      supportedLocales: const [Locale('en', 'US')],
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
