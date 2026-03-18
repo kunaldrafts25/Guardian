@@ -1,0 +1,18 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /profile_pictures/{file} {
+      function ownsPhoto() {
+        return request.auth != null
+          && request.auth.token.firebase.sign_in_provider != 'anonymous'
+          && file == request.auth.uid + '.jpg'
+          && !firestore.exists(/databases/(default)/documents/accountDeletions/$(request.auth.uid));
+      }
+
+      allow get, delete: if ownsPhoto();
+      allow create, update: if ownsPhoto()
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+  }
+}

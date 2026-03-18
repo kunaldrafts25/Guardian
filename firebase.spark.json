@@ -1,0 +1,11 @@
+{
+  "firestore": {
+    "database": "(default)",
+    "rules": "firestore.rules",
+    "indexes": "firestore.spark.indexes.json"
+  },
+  "emulators": {
+    "auth": {"port": 9099},
+    "firestore": {"port": 8080}
+  }
+}

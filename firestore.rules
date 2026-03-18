@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAccount(uid) {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.uid == uid
+        && !exists(/databases/$(database)/documents/accountDeletions/$(uid));
+    }
+
+    function ownsExisting(field) {
+      return isAccount(resource.data[field]);
+    }
+
+    function ownsNew(field) {
+      return isAccount(request.resource.data[field]);
+    }
+
+    match /users/{uid} {
+      allow get, create, update, delete: if isAccount(uid);
+
+      match /emergency_contacts/{contactId} {
+        allow read, write: if isAccount(uid);
+      }
+    }
+
+    match /{collection}/{id} {
+      allow read, delete: if collection in ['sos_alerts', 'emergency_alerts', 'guardian_sessions']
+        && ownsExisting('userId');
+      allow create: if collection in ['sos_alerts', 'emergency_alerts', 'guardian_sessions']
+        && ownsNew('userId');
+      allow update: if collection in ['sos_alerts', 'emergency_alerts', 'guardian_sessions']
+        && ownsExisting('userId') && ownsNew('userId');
+
+      allow read, delete: if collection in ['guardian_circles', 'guardian_contacts']
+        && ownsExisting('ownerId');
+      allow create: if collection in ['guardian_circles', 'guardian_contacts']
+        && ownsNew('ownerId');
+      allow update: if collection in ['guardian_circles', 'guardian_contacts']
+        && ownsExisting('ownerId') && ownsNew('ownerId');
+    }
+
+    match /emergency_responses/{id} {
+      function ownsAlert(data) {
+        return isAccount(get(/databases/$(database)/documents/emergency_alerts/$(data.alertId)).data.userId);
+      }
+
+      allow get: if ownsExisting('responderId') || ownsAlert(resource.data);
+      allow create: if ownsNew('responderId') && ownsAlert(request.resource.data);
+      allow update: if ownsExisting('responderId') && ownsNew('responderId')
+        && resource.data.alertId == request.resource.data.alertId;
+    }
+
+    match /mesh_relays/{id} {
+      allow create: if ownsNew('relayedBy');
+      allow update: if ownsExisting('relayedBy') && ownsNew('relayedBy');
+    }
+  }
+}
