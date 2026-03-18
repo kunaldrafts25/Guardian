@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How Guardian uses account, location and emergency information, and how to control or delete it.">
+  <title>Guardian Privacy Policy</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font: 1rem/1.6 system-ui, sans-serif; }
+    main { max-width: 68ch; margin: auto; padding: 1.5rem 1rem 4rem; }
+    h1, h2 { line-height: 1.25; }
+    h2 { margin-top: 2rem; }
+    a { text-underline-offset: .15em; overflow-wrap: anywhere; }
+    a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Guardian Privacy Policy</h1>
+    <p>This policy applies to the Guardian personal safety app and its web app. For privacy questions or help with a data request, contact Guardian’s developer, Kunal Singh, at <a href="mailto:kunalsingh2514@gmail.com">kunalsingh2514@gmail.com</a>.</p>
+    <p><a href="#delete-account">How to delete your Guardian account</a></p>
+
+    <h2>Account and device information</h2>
+    <p>Firebase Authentication processes your sign-in details. If you create an account or use Google sign-in, Guardian stores your account identifier and profile information, such as your email address, display name, phone number if supplied, and profile details you choose to provide. Firebase Storage may retain a previously stored Guardian profile photo until deletion. Firebase Cloud Messaging uses an installation identifier and notification token to send alerts to the device on which you opt in.</p>
+
+    <h2>Location, emergency alerts, and volunteers</h2>
+    <ul>
+      <li>Guardian uses device location for SOS, nearby matching, maps, walking directions, and enabled Safe Zones. On Android, the optional power-button SOS monitor can maintain a location fix while its monitoring notification is shown, including when the screen is off.</li>
+      <li>When SOS is active, Guardian can use your name, message and a current or last recorded location to prepare a text for the emergency contacts you saved. On Android, automatic texts require SMS permission and a supported phone setup. The phone, carrier and recipients handle messages once sent. Anyone who receives or is forwarded a location link can open it.</li>
+      <li>When you request Nearby Help, Guardian stores your position in Firebase and matches the request with opted-in volunteers. A volunteer’s last supplied position is used during their availability window. Push alerts omit requester identity and coordinates. Eligible volunteers can view an approximate area. After two nearby, available volunteers accept, the requester can share an exact pin or a public meeting point with one selected helper for up to five minutes. Opening directions sends the chosen destination to Google Maps.</li>
+      <li>Google Maps processes map requests, places searched, and the start and destination information needed for directions. Map data and other Google services are also subject to <a href="https://policies.google.com/privacy">Google’s Privacy Policy</a>.</li>
+      <li>Nearby Help reports store the reporting account, the reported account, the selected reason, and the time for up to 30 days before cleanup. Blocking stores the two account identifiers so Guardian can prevent future matching. Guardian removes these records as part of account deletion.</li>
+    </ul>
+
+    <h2>Contacts, microphone, and motion</h2>
+    <p>Guardian saves emergency contact details, check-in settings, and Safe Zones on your device. It uses saved numbers when you send an SOS or when a supported, enabled check-in or Safe Zone alert sends a text. The optional loud-sound trigger processes microphone input on the device while Guardian is visible. Guardian uses the audio level to recognize sustained loud sounds. That feature does not save or upload audio. Shake and phone-drop detection use motion readings on the device.</p>
+
+    <h2>Service providers and security</h2>
+    <p>Guardian uses Google Firebase for authentication, cloud storage, backend processing, and notifications, and Google Maps for map and directions features. Apple Push Notification service delivers notifications on Apple devices. Sign in with Apple is available when enabled in the iOS build. Firebase App Check can use Play Integrity, DeviceCheck, or reCAPTCHA to verify that requests come from an authorized app or browser. Firebase Crashlytics can process technical information about crashes to help diagnose failures. These services may process technical data such as device or app information, IP addresses, and service diagnostics.</p>
+    <p>Guardian uses encrypted connections for cloud requests, account-scoped access controls for private Firebase records, and platform secure storage for sensitive app data kept on the device. Nearby Help uses expiring requests and checks eligibility on the server before releasing precise coordinates.</p>
+
+    <h2>Retention and controls</h2>
+    <p>Nearby Help requests and volunteer availability normally expire after 15 minutes. Guardian stops serving them after expiry, and Firebase normally removes expired records within 24 hours. When Firebase confirms that a Nearby Help request is closed, Guardian removes its shared location and volunteer details. A short-lived record prevents a delayed request from reopening it. While closure is waiting for connectivity, a request may remain visible until Firebase confirms closure or it expires.</p>
+    <p>Your cloud profile and private SOS history can remain associated with your account until deleted. You can remove saved contacts and Safe Zones in Guardian, end volunteer availability in Nearby Help, disable monitoring in SOS Settings, and revoke device permissions in your operating system or browser.</p>
+
+    <h2 id="delete-account">Delete your Guardian account and data</h2>
+    <p><a href="/#/delete-account">Delete your Guardian account</a> in your browser. Sign in and confirm the request. You can also request deletion in Guardian settings.</p>
+    <p>If you cannot sign in, <a href="mailto:kunalsingh2514@gmail.com?subject=Guardian%20account%20deletion%20request">email the Guardian developer to request deletion</a>. Include the email address associated with your account. Keep passwords and verification codes private.</p>
+    <p>Deletion covers your sign-in account, cloud profile and profile photo, private SOS history, and associated Nearby Help records. Account deletion cannot erase copies of messages or location links already received by others.</p>
+  </main>
+</body>
+</html>
