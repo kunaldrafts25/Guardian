@@ -7,10 +7,13 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:guardian/app/routes.dart';
 import 'package:guardian/app/theme/app_theme.dart';
 import 'package:guardian/core/models/safe_zone_model.dart';
 import 'package:guardian/core/providers/safe_zone_provider.dart';
 import 'package:guardian/core/providers/location_provider.dart';
+import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/features/safezone/presentation/screens/location_picker_screen.dart';
 
 class SafeZonesScreen extends ConsumerWidget {
@@ -22,6 +25,18 @@ class SafeZonesScreen extends ConsumerWidget {
     final zones = safeZoneState.zones;
     final isInSafeZone = safeZoneState.isInSafeZone;
     final currentZone = safeZoneState.currentZone;
+    final activeZones = zones.any((zone) => zone.isActive);
+    final locationText = !activeZones
+        ? 'No enabled safe zones'
+        : safeZoneState.pausedByLocationMode
+            ? 'Safe Zone monitoring is paused by your location mode'
+            : safeZoneState.monitoringPaused
+                ? 'Location monitoring is paused'
+                : !safeZoneState.hasLocationFix
+                    ? 'Waiting for a reliable location'
+                    : isInSafeZone
+                        ? 'You are in a safe zone'
+                        : 'You are outside safe zones';
 
     return Scaffold(
       appBar: AppBar(
@@ -35,12 +50,15 @@ class SafeZonesScreen extends ConsumerWidget {
       ),
       body: Column(
         children: [
+          if (safeZoneState.isLoading) const LinearProgressIndicator(),
+          if (safeZoneState.errorMessage != null)
+            ListTile(title: Text(safeZoneState.errorMessage!)),
           // Status Banner
           Container(
             padding: const EdgeInsets.all(16),
             color: isInSafeZone
-                ? AppColors.success.withValues(alpha: 0.1)
-                : AppColors.warning.withValues(alpha: 0.1),
+                ? AppColors.success.withOpacity(0.1)
+                : AppColors.warning.withOpacity(0.1),
             child: Row(
               children: [
                 Icon(
@@ -53,9 +71,7 @@ class SafeZonesScreen extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        isInSafeZone
-                            ? 'You are in a safe zone'
-                            : 'You are outside safe zones',
+                        locationText,
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           color: isInSafeZone
@@ -75,6 +91,18 @@ class SafeZonesScreen extends ConsumerWidget {
             ),
           ),
 
+          if (safeZoneState.pausedByLocationMode)
+            TextButton(
+              onPressed: () => context.push(Routes.settings),
+              child: const Text('Location settings'),
+            )
+          else if (safeZoneState.monitoringPaused)
+            TextButton(
+              onPressed: () => ref
+                  .read(safeZoneProvider.notifier)
+                  .refreshMonitoring(requestPermission: true),
+              child: const Text('Retry location'),
+            ),
           // Zone count header
           Padding(
             padding: const EdgeInsets.all(16),
@@ -112,7 +140,7 @@ class SafeZonesScreen extends ConsumerWidget {
           ),
         ],
       ),
-      floatingActionButton: safeZoneState.canAddMore
+      floatingActionButton: !safeZoneState.isLoading && safeZoneState.canAddMore
           ? FloatingActionButton.extended(
               onPressed: () => _showAddZoneDialog(context, ref),
               icon: const Icon(Icons.add_location),
@@ -157,8 +185,8 @@ class SafeZonesScreen extends ConsumerWidget {
       child: ListTile(
         leading: CircleAvatar(
           backgroundColor: zone.isActive
-              ? AppColors.success.withValues(alpha: 0.2)
-              : Colors.grey.withValues(alpha: 0.2),
+              ? AppColors.success.withOpacity(0.2)
+              : Colors.grey.withOpacity(0.2),
           child: Icon(
             _getZoneIcon(zone.type),
             color: zone.isActive ? AppColors.success : Colors.grey,
@@ -171,7 +199,7 @@ class SafeZonesScreen extends ConsumerWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: Colors.grey.withValues(alpha: 0.2),
+                color: Colors.grey.withOpacity(0.2),
                 borderRadius: BorderRadius.circular(4),
               ),
               child: Text(
@@ -184,20 +212,25 @@ class SafeZonesScreen extends ConsumerWidget {
         subtitle: Row(
           children: [
             if (zone.notifyOnExit) ...[
-              const Icon(Icons.notifications_active,
-                  size: 12, color: Colors.grey),
+              Icon(Icons.notifications_active, size: 12, color: Colors.grey),
               const SizedBox(width: 4),
               const Text('Exit alerts', style: TextStyle(fontSize: 11)),
               const SizedBox(width: 8),
+            ],
+            if (zone.autoGuardianMode) ...[
+              Icon(Icons.shield, size: 12, color: AppColors.guardian),
+              const SizedBox(width: 4),
+              Text('Auto Guardian',
+                  style: TextStyle(fontSize: 11, color: AppColors.guardian)),
             ],
           ],
         ),
         trailing: Switch(
           value: zone.isActive,
           onChanged: (value) {
-            ref.read(safeZoneProvider.notifier).toggleZone(zone.id);
+            ref.read(safeZoneProvider.notifier).setZoneEnabled(zone.id, value);
           },
-          activeThumbColor: AppColors.success,
+          activeColor: AppColors.success,
         ),
         onTap: () => _showEditZoneDialog(context, ref, zone),
         onLongPress: () => _showDeleteConfirmation(context, ref, zone),
@@ -221,15 +254,19 @@ class SafeZonesScreen extends ConsumerWidget {
   }
 
   void _showAddZoneDialog(BuildContext context, WidgetRef ref) {
-    final nameController = TextEditingController();
+    var zoneName = '';
+    var saving = false;
+    String? saveError;
     SafeZoneType type = SafeZoneType.custom;
     double radius = 200;
     bool notifyOnExit = true;
+    bool autoGuardianMode = false;
 
     // Get current location as default (mutable)
     final locationState = ref.read(locationProvider);
     double lat = locationState.position?.latitude ?? 0;
     double lng = locationState.position?.longitude ?? 0;
+    var hasSelection = locationState.hasLocation;
     String? locationAddress;
 
     showDialog(
@@ -242,7 +279,7 @@ class SafeZonesScreen extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextField(
-                  controller: nameController,
+                  onChanged: (value) => zoneName = value,
                   decoration: const InputDecoration(
                     labelText: 'Zone Name',
                     hintText: 'e.g. Home, Office',
@@ -251,7 +288,7 @@ class SafeZonesScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<SafeZoneType>(
-                  initialValue: type,
+                  value: type,
                   decoration: const InputDecoration(
                     labelText: 'Type',
                     prefixIcon: Icon(Icons.category),
@@ -276,21 +313,33 @@ class SafeZonesScreen extends ConsumerWidget {
                   onChanged: (value) => setState(() => radius = value),
                 ),
                 SwitchListTile(
-                  title: const Text('Notify when leaving'),
+                  title: const Text('Text primary contact when leaving'),
+                  subtitle: Text(SosService.supportsAutomaticSms
+                      ? 'While Guardian is visible and SMS permission is granted.'
+                      : 'Automatic texts are unavailable in this build.'),
                   value: notifyOnExit,
-                  onChanged: (value) => setState(() => notifyOnExit = value),
+                  onChanged: SosService.supportsAutomaticSms
+                      ? (value) => setState(() => notifyOnExit = value)
+                      : null,
+                ),
+                SwitchListTile(
+                  title: const Text('Auto Guardian mode'),
+                  subtitle: const Text('Enable when leaving this zone'),
+                  value: autoGuardianMode,
+                  onChanged: (value) =>
+                      setState(() => autoGuardianMode = value),
                 ),
                 const SizedBox(height: 8),
                 // Location selection
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: lat != 0
+                    color: hasSelection
                         ? AppColors.success.withValues(alpha: 0.1)
                         : Colors.grey.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: lat != 0 ? AppColors.success : Colors.grey,
+                      color: hasSelection ? AppColors.success : Colors.grey,
                       width: 1,
                     ),
                   ),
@@ -300,27 +349,31 @@ class SafeZonesScreen extends ConsumerWidget {
                       Row(
                         children: [
                           Icon(
-                            lat != 0 ? Icons.location_on : Icons.location_off,
+                            hasSelection
+                                ? Icons.location_on
+                                : Icons.location_off,
                             size: 16,
-                            color: lat != 0 ? AppColors.success : Colors.grey,
+                            color:
+                                hasSelection ? AppColors.success : Colors.grey,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              lat != 0
+                              hasSelection
                                   ? (locationAddress ?? 'Location selected')
                                   : 'No location selected',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
-                                color:
-                                    lat != 0 ? AppColors.success : Colors.grey,
+                                color: hasSelection
+                                    ? AppColors.success
+                                    : Colors.grey,
                               ),
                             ),
                           ),
                         ],
                       ),
-                      if (lat != 0) ...[
+                      if (hasSelection) ...[
                         const SizedBox(height: 4),
                         Text(
                           '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}',
@@ -345,10 +398,11 @@ class SafeZonesScreen extends ConsumerWidget {
                                     ),
                                   ),
                                 );
-                                if (result != null) {
+                                if (result != null && context.mounted) {
                                   setState(() {
                                     lat = result.latitude;
                                     lng = result.longitude;
+                                    hasSelection = true;
                                     locationAddress = result.address;
                                   });
                                 }
@@ -360,14 +414,22 @@ class SafeZonesScreen extends ConsumerWidget {
                           const SizedBox(width: 8),
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: () {
-                                final currentLoc = ref.read(locationProvider);
-                                if (currentLoc.hasLocation) {
+                              onPressed: () async {
+                                final fix = await ref
+                                    .read(locationProvider.notifier)
+                                    .refreshLocation();
+                                if (!context.mounted) return;
+                                if (fix != null) {
                                   setState(() {
-                                    lat = currentLoc.position!.latitude;
-                                    lng = currentLoc.position!.longitude;
+                                    lat = fix.latitude;
+                                    lng = fix.longitude;
+                                    hasSelection = true;
                                     locationAddress = 'Current location';
+                                    saveError = null;
                                   });
+                                } else {
+                                  setState(() => saveError =
+                                      'Could not get your location. You can pick a location on the map.');
                                 }
                               },
                               icon: const Icon(Icons.my_location, size: 16),
@@ -383,32 +445,52 @@ class SafeZonesScreen extends ConsumerWidget {
             ),
           ),
           actions: [
+            if (saveError != null) Text(saveError!),
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: saving ? null : () => Navigator.pop(context),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
-                if (nameController.text.isNotEmpty && lat != 0) {
-                  ref.read(safeZoneProvider.notifier).addZone(
-                        SafeZone(
-                          id: DateTime.now().millisecondsSinceEpoch.toString(),
-                          name: nameController.text,
-                          latitude: lat,
-                          longitude: lng,
-                          radius: radius,
-                          type: type,
-                          isActive: true,
-                          notifyOnExit: notifyOnExit,
-                          createdAt: DateTime.now(),
-                        ),
-                      );
-                  Navigator.pop(context);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('${nameController.text} added')),
-                  );
-                }
-              },
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final name = zoneName.trim();
+                      if (name.isEmpty || !hasSelection) {
+                        setState(() => saveError =
+                            'Enter a zone name and choose a location.');
+                        return;
+                      }
+                      setState(() {
+                        saving = true;
+                        saveError = null;
+                      });
+                      final saved =
+                          await ref.read(safeZoneProvider.notifier).addZone(
+                                SafeZone(
+                                  id: DateTime.now()
+                                      .millisecondsSinceEpoch
+                                      .toString(),
+                                  name: name,
+                                  latitude: lat,
+                                  longitude: lng,
+                                  radius: radius,
+                                  type: type,
+                                  isActive: true,
+                                  notifyOnExit: notifyOnExit,
+                                  autoGuardianMode: autoGuardianMode,
+                                  createdAt: DateTime.now(),
+                                ),
+                              );
+                      if (!context.mounted) return;
+                      if (saved) {
+                        Navigator.pop(context);
+                      } else {
+                        setState(() {
+                          saving = false;
+                          saveError = 'Could not save this safe zone.';
+                        });
+                      }
+                    },
               child: const Text('Add'),
             ),
           ],
@@ -418,10 +500,13 @@ class SafeZonesScreen extends ConsumerWidget {
   }
 
   void _showEditZoneDialog(BuildContext context, WidgetRef ref, SafeZone zone) {
-    final nameController = TextEditingController(text: zone.name);
+    var zoneName = zone.name;
+    var saving = false;
+    String? saveError;
     SafeZoneType type = zone.type;
     double radius = zone.radius;
     bool notifyOnExit = zone.notifyOnExit;
+    bool autoGuardianMode = zone.autoGuardianMode;
 
     showDialog(
       context: context,
@@ -432,8 +517,9 @@ class SafeZonesScreen extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(
-                  controller: nameController,
+                TextFormField(
+                  initialValue: zone.name,
+                  onChanged: (value) => zoneName = value,
                   decoration: const InputDecoration(
                     labelText: 'Zone Name',
                     prefixIcon: Icon(Icons.label),
@@ -441,7 +527,7 @@ class SafeZonesScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<SafeZoneType>(
-                  initialValue: type,
+                  value: type,
                   decoration: const InputDecoration(
                     labelText: 'Type',
                     prefixIcon: Icon(Icons.category),
@@ -466,36 +552,65 @@ class SafeZonesScreen extends ConsumerWidget {
                   onChanged: (value) => setState(() => radius = value),
                 ),
                 SwitchListTile(
-                  title: const Text('Notify when leaving'),
+                  title: const Text('Text primary contact when leaving'),
+                  subtitle: Text(SosService.supportsAutomaticSms
+                      ? 'While Guardian is visible and SMS permission is granted.'
+                      : 'Automatic texts are unavailable in this build.'),
                   value: notifyOnExit,
-                  onChanged: (value) => setState(() => notifyOnExit = value),
+                  onChanged: SosService.supportsAutomaticSms
+                      ? (value) => setState(() => notifyOnExit = value)
+                      : null,
+                ),
+                SwitchListTile(
+                  title: const Text('Auto Guardian mode'),
+                  subtitle: const Text('Enable when leaving this zone'),
+                  value: autoGuardianMode,
+                  onChanged: (value) =>
+                      setState(() => autoGuardianMode = value),
                 ),
               ],
             ),
           ),
           actions: [
+            if (saveError != null) Text(saveError!),
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: saving ? null : () => Navigator.pop(context),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
-                if (nameController.text.isNotEmpty) {
-                  ref.read(safeZoneProvider.notifier).updateZone(
-                        zone.id,
-                        zone.copyWith(
-                          name: nameController.text,
-                          type: type,
-                          radius: radius,
-                          notifyOnExit: notifyOnExit,
-                        ),
-                      );
-                  Navigator.pop(context);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Zone updated')),
-                  );
-                }
-              },
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final name = zoneName.trim();
+                      if (name.isEmpty) {
+                        setState(() => saveError = 'Enter a zone name.');
+                        return;
+                      }
+                      setState(() {
+                        saving = true;
+                        saveError = null;
+                      });
+                      final saved =
+                          await ref.read(safeZoneProvider.notifier).updateZone(
+                                zone.id,
+                                zone.copyWith(
+                                  name: name,
+                                  type: type,
+                                  radius: radius,
+                                  notifyOnExit: notifyOnExit,
+                                  autoGuardianMode: autoGuardianMode,
+                                ),
+                              );
+                      if (!context.mounted) return;
+                      if (saved) {
+                        Navigator.pop(context);
+                      } else {
+                        setState(() {
+                          saving = false;
+                          saveError = 'Could not save this safe zone.';
+                        });
+                      }
+                    },
               child: const Text('Save'),
             ),
           ],
@@ -504,9 +619,10 @@ class SafeZonesScreen extends ConsumerWidget {
     );
   }
 
-  void _showDeleteConfirmation(
-      BuildContext context, WidgetRef ref, SafeZone zone) {
-    showDialog(
+  Future<void> _showDeleteConfirmation(
+      BuildContext context, WidgetRef ref, SafeZone zone) async {
+    final notifier = ref.read(safeZoneProvider.notifier);
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete Safe Zone?'),
@@ -518,18 +634,14 @@ class SafeZonesScreen extends ConsumerWidget {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: AppColors.error),
-            onPressed: () {
-              ref.read(safeZoneProvider.notifier).removeZone(zone.id);
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('${zone.name} removed')),
-              );
-            },
+            onPressed: () => Navigator.pop(context, true),
             child: const Text('Delete'),
           ),
         ],
       ),
     );
+    if (confirmed == true && context.mounted)
+      await notifier.removeZone(zone.id);
   }
 
   void _showInfoDialog(BuildContext context) {

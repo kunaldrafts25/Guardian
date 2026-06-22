@@ -2,24 +2,28 @@
  * Guardian 2.0 - Women's Safety App
  * © 2025 All Rights Reserved - Kunal Singh
  * 
- * Map Screen - Location display with privacy modes & Stitch route navigation HUD
+ * Map Screen - Location display with privacy modes
  */
 
 import 'dart:async';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
-import 'package:latlong2/latlong.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guardian/core/widgets/guardian_map.dart';
 import 'package:guardian/app/theme/app_theme.dart';
+import 'package:guardian/core/models/user_model.dart';
 import 'package:guardian/core/models/safe_zone_model.dart';
 import 'package:guardian/core/providers/location_provider.dart';
+import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:guardian/core/providers/check_in_provider.dart';
 import 'package:guardian/core/providers/safe_zone_provider.dart';
 import 'package:guardian/core/providers/safe_route_provider.dart';
 import 'package:guardian/core/services/places_search_service.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/providers/settings_provider.dart' as settings;
 import 'package:guardian/app/routes.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
@@ -29,733 +33,302 @@ class MapScreen extends ConsumerStatefulWidget {
 }
 
 class _MapScreenState extends ConsumerState<MapScreen> {
-  gmaps.GoogleMapController? _mapController;
-  bool _audioNavEnabled = true;
-  bool _showDeviationBanner = false;
+  final Completer<GoogleMapController> _mapController = Completer();
 
-  static const gmaps.LatLng _defaultPosition =
-      gmaps.LatLng(18.5204, 73.8567); // Degraded initial camera only
+  static const CameraPosition _defaultPosition = CameraPosition(
+    target: LatLng(0, 0),
+    zoom: 2,
+  );
 
   @override
   Widget build(BuildContext context) {
+    if (GuardianBackend.directDownload) return const _WalkingLinks();
     final locationState = ref.watch(locationProvider);
     final locationMode = ref.watch(settings.locationModeProvider);
-    final modeInfo = getLocationModeInfo(locationMode);
     final safeZoneState = ref.watch(safeZoneProvider);
     final routeState = ref.watch(safeRouteProvider);
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final routePolylines = ref.watch(routePolylinesProvider);
+    final routeMarkers = ref.watch(routeMarkersProvider);
 
-    // Update camera when location changes
-    if (locationState.hasLocation) {
-      _updateCameraPosition(
-          locationState.position!.latitude, locationState.position!.longitude);
-    }
+    ref.listen(currentPositionProvider, (previous, next) {
+      if (next != null)
+        unawaited(_updateCameraPosition(next.latitude, next.longitude));
+    });
 
-    final circles = _buildSafeZoneCircles(safeZoneState);
-    final markers = _buildMarkers(locationState, safeZoneState, isDark);
-    final routePolylines = _buildRoutePolylines(routeState);
+    // Build safe zone circles
+    final Set<Circle> circles = _buildSafeZoneCircles(safeZoneState);
+
+    // Build markers including safe zone centers and route markers
+    final Set<Marker> markers = {
+      ..._buildMarkers(locationState, safeZoneState),
+      ...routeMarkers,
+    };
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 16,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Safety Map & Walking Routes',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.2,
-              ),
-            ),
-            Text(
-              safeZoneState.isInSafeZone
-                  ? 'Safe Zone: ${safeZoneState.currentZone?.name ?? "Protected"}'
-                  : 'Google Maps • Guardian safety overlays',
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 11,
-                color: isDark
-                    ? AppColors.textSecondaryDark
-                    : AppColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
+        title: const Text('Safety Map'),
         actions: [
           IconButton(
-            tooltip: 'Refresh Location',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () {
-              ref.read(locationProvider.notifier).refreshLocation();
-            },
+            icon: const Icon(Icons.my_location),
+            tooltip: 'Use my location',
+            onPressed: locationState.isLoading ? null : _locateOnMap,
           ),
-          IconButton(
-            tooltip: 'Safe Zones',
-            icon: const Icon(Icons.shield_outlined),
-            onPressed: () => context.push(Routes.safeZones),
-          ),
-          const SizedBox(width: 4),
         ],
       ),
-      body: Stack(
+      body: Column(
         children: [
-          gmaps.GoogleMap(
-            initialCameraPosition: gmaps.CameraPosition(
-              target: locationState.hasLocation
-                  ? gmaps.LatLng(
-                      locationState.position!.latitude,
-                      locationState.position!.longitude,
-                    )
-                  : _defaultPosition,
-              zoom: 15,
-            ),
-            onMapCreated: (controller) {
-              _mapController = controller;
-              if (locationState.hasLocation) {
-                _updateCameraPosition(
-                  locationState.position!.latitude,
-                  locationState.position!.longitude,
-                );
-              }
-            },
-            myLocationEnabled: locationState.hasLocation,
-            myLocationButtonEnabled: false,
-            compassEnabled: true,
-            mapToolbarEnabled: false,
-            zoomControlsEnabled: false,
-            circles: circles,
-            markers: markers,
-            polylines: routePolylines,
-          ),
-
-          // Top Header Overlay: Maneuver Card if navigating, or Floating Privacy Pill if idle
-          Positioned(
-            top: 14,
-            left: 16,
-            right: 16,
-            child: routeState.hasRoute
-                ? _buildManeuverHUDCard(context, ref, routeState, isDark)
-                : _buildFloatingModePill(
-                    context,
-                    ref,
-                    locationMode,
-                    modeInfo,
-                    isDark,
-                  ),
-          ),
-
-          // Off-Route Deviation Alert Banner (Stitch Screen 11)
-          if (routeState.hasRoute && _showDeviationBanner)
-            Positioned(
-              top: 110,
-              left: 16,
-              right: 16,
-              child: _buildDeviationAlertBanner(context, isDark),
-            ),
-
-          // Floating Quick Actions Column (Right Side - Stitch Screen 10)
-          if (!routeState.hasRoute)
-            Positioned(
-              right: 16,
-              top: 86,
-              child: Column(
-                children: [
-                  _buildFloatingMapButton(
-                    icon: Icons.my_location_rounded,
-                    tooltip: 'Recenter to current location',
-                    isDark: isDark,
-                    onTap: () {
-                      if (locationState.hasLocation) {
-                        _mapController?.animateCamera(
-                          gmaps.CameraUpdate.newLatLngZoom(
-                            gmaps.LatLng(
-                              locationState.position!.latitude,
-                              locationState.position!.longitude,
+          // Location Mode Banner
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            color: _getModeColor(locationMode).withOpacity(0.1),
+            child: Row(
+              children: [
+                Icon(_getModeIcon(locationMode),
+                    color: _getModeColor(locationMode)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        locationMode.label,
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: _getModeColor(locationMode),
+                        ),
+                      ),
+                      Text(
+                        locationMode.description,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Colors.grey[600],
                             ),
-                            16,
-                          ),
-                        );
-                      } else {
-                        ref.read(locationProvider.notifier).refreshLocation();
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _showModeSelector(context, ref),
+                  child: const Text('Change'),
+                ),
+              ],
+            ),
+          ),
+
+          // Google Map
+          Expanded(
+            child: Stack(
+              children: [
+                GuardianMap(
+                  map: GoogleMap(
+                    initialCameraPosition: locationState.hasLocation
+                        ? CameraPosition(
+                            target: LatLng(locationState.position!.latitude,
+                                locationState.position!.longitude),
+                            zoom: 15,
+                          )
+                        : _defaultPosition,
+                    myLocationButtonEnabled: false,
+                    zoomControlsEnabled: true,
+                    mapToolbarEnabled: false,
+                    onMapCreated: (GoogleMapController controller) {
+                      if (!_mapController.isCompleted) {
+                        _mapController.complete(controller);
                       }
                     },
+                    markers: markers,
+                    circles: circles,
+                    polylines: routePolylines,
                   ),
-                  const SizedBox(height: 10),
-                  _buildFloatingMapButton(
-                    icon: Icons.directions_walk_rounded,
-                    tooltip: 'Get Walking Route',
-                    isDark: isDark,
-                    onTap: () => _showSafeRouteDialog(context),
-                  ),
-                  const SizedBox(height: 10),
-                  _buildFloatingMapButton(
-                    icon: Icons.search_rounded,
-                    tooltip: 'Search Destination',
-                    isDark: isDark,
-                    onTap: () => _showDestinationSearchDialog(context, ref),
-                  ),
-                ],
-              ),
-            ),
+                ),
 
-          // Route Loading Indicator
-          if (routeState.isLoading)
-            Positioned(
-              top: 86,
-              left: 20,
-              right: 80,
-              child: Center(
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isDark ? AppColors.surfaceDark : AppColors.surface,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: isDark ? AppColors.borderDark : AppColors.border,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.1),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: isDark ? AppColors.brandDark : AppColors.brand,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Finding walking route...',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: isDark
-                              ? AppColors.textPrimaryDark
-                              : AppColors.textPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
+                // Bottom info card - show route info or default card
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 16,
+                  child: !routeState.isLoading && routeState.destination != null
+                      ? ConstrainedBox(
+                          constraints: BoxConstraints(
+                              maxHeight:
+                                  MediaQuery.sizeOf(context).height * 0.45),
+                          child: SingleChildScrollView(
+                              child: _buildRouteInfoCard(
+                                  context, ref, routeState)),
+                        )
+                      : _buildDefaultInfoCard(context, ref, safeZoneState),
                 ),
-              ),
-            ),
 
-          // Bottom Info HUD - Navigation HUD or Default Safe Zone HUD
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 20,
-            child: routeState.hasRoute
-                ? _buildRouteNavigationHUD(context, ref, routeState, isDark)
-                : _buildSafeZoneSummaryHUD(context, ref, safeZoneState, isDark),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Stitch Screen 11: Top Maneuver HUD Card for turn-by-turn navigation
-  Widget _buildManeuverHUDCard(
-    BuildContext context,
-    WidgetRef ref,
-    SafeRouteState routeState,
-    bool isDark,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF244D3C),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: const Color(0xFF173A2C),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.2),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          // Maneuver Turn Direction Icon
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.2),
-              ),
-            ),
-            child: const Icon(
-              Icons.directions_walk_rounded,
-              size: 26,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(width: 12),
-          // Instructions & Corridor Telemetry
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      routeState.currentRoute?.distance ?? 'Route active',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        routeState.currentRoute?.duration ?? 'Walking route',
-                        style: const TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFFDDE9E1),
+                // Loading indicator for route
+                if (routeState.isLoading)
+                  Positioned(
+                    top: 16,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 8),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: const [
+                              SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              SizedBox(width: 8),
+                              Text('Finding walking directions...'),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  routeState.destinationName ??
-                      routeState.currentRoute?.endAddress ??
-                      'Pedestrian destination',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
                   ),
-                ),
-                const SizedBox(height: 2),
-                const Row(
-                  children: [
-                    Icon(Icons.directions_walk_rounded,
-                        size: 11, color: Color(0xFF82B89D)),
-                    SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        'Pedestrian walking route • Google Routes',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: Color(0xFFDDE9E1),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          // Audio Voice Navigation Toggle & Quick SOS Button
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              InkWell(
-                onTap: () {
-                  setState(() {
-                    _audioNavEnabled = !_audioNavEnabled;
-                  });
-                },
-                borderRadius: BorderRadius.circular(999),
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.15),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    _audioNavEnabled
-                        ? Icons.volume_up_rounded
-                        : Icons.volume_off_rounded,
-                    size: 16,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              InkWell(
-                onTap: () => context.push(Routes.emergency),
-                borderRadius: BorderRadius.circular(6),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppColors.emergency,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    'SOS',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
   }
 
-  /// Stitch Screen 11: Off-route deviation alert banner
-  Widget _buildDeviationAlertBanner(BuildContext context, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF422B14) : const Color(0xFFFAF1E3),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? AppColors.warningDark : AppColors.warning,
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.warning_amber_rounded,
-            size: 20,
-            color: isDark ? AppColors.warningDark : AppColors.warning,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Off Planned Route',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? AppColors.warningDark : AppColors.warning,
-                  ),
-                ),
-                Text(
-                  'Guardian detected sustained route deviation',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark
-                        ? AppColors.textSecondaryDark
-                        : AppColors.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              setState(() {
-                _showDeviationBanner = false;
-              });
-            },
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: const Text('I am safe'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Floating Privacy Mode pill (Stitch Screen 10)
-  Widget _buildFloatingModePill(
-    BuildContext context,
-    WidgetRef ref,
-    LocationMode mode,
-    Map<String, dynamic> modeInfo,
-    bool isDark,
-  ) {
-    final modeColor = _getModeColor(mode, isDark);
-
-    return InkWell(
-      onTap: () => _showModeSelector(context, ref),
-      borderRadius: BorderRadius.circular(999),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: isDark
-              ? AppColors.surfaceDark.withValues(alpha: 0.95)
-              : AppColors.surface.withValues(alpha: 0.95),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: isDark ? AppColors.borderDark : AppColors.border,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: modeColor.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(_getModeIcon(mode), size: 16, color: modeColor),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    modeInfo['name']?.toString() ?? 'Privacy Mode',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: isDark
-                          ? AppColors.textPrimaryDark
-                          : AppColors.textPrimary,
-                    ),
-                  ),
-                  Text(
-                    modeInfo['description']?.toString() ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: isDark
-                          ? AppColors.textSecondaryDark
-                          : AppColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? AppColors.surfaceMutedDark
-                    : AppColors.surfaceMuted,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                children: [
-                  Text(
-                    'Change',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: isDark ? AppColors.brandDark : AppColors.brand,
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    size: 9,
-                    color: isDark ? AppColors.brandDark : AppColors.brand,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Floating circular button on map
-  Widget _buildFloatingMapButton({
-    required IconData icon,
-    required String tooltip,
-    required bool isDark,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: isDark
-          ? AppColors.surfaceDark.withValues(alpha: 0.95)
-          : AppColors.surface.withValues(alpha: 0.95),
-      shape: const CircleBorder(),
-      elevation: 4,
-      shadowColor: Colors.black.withValues(alpha: 0.15),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: isDark ? AppColors.borderDark : AppColors.border,
-            ),
-          ),
-          child: Icon(
-            icon,
-            size: 20,
-            color: isDark ? AppColors.brandDark : AppColors.brand,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Color _getModeColor(LocationMode mode, bool isDark) {
+  Color _getModeColor(LocationMode mode) {
     switch (mode) {
       case LocationMode.ghost:
-        return isDark ? AppColors.textSecondaryDark : AppColors.textSecondary;
+        return Colors.grey;
       case LocationMode.smart:
-        return isDark ? AppColors.warningDark : AppColors.warning;
+        return Colors.blue;
       case LocationMode.guardian:
-        return isDark ? AppColors.brandDark : AppColors.brand;
+        return AppColors.guardian;
     }
+  }
+
+  Future<void> _locateOnMap() async {
+    final fix = await ref.read(locationProvider.notifier).refreshLocation();
+    if (mounted && fix == null) _showLocationUnavailable();
+  }
+
+  void _showLocationUnavailable() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Could not get your location.')),
+    );
+  }
+
+  Future<void> _requestRoute(LatLng destination, String name) async {
+    final location = ref.read(locationProvider.notifier);
+    await ref.read(safeRouteProvider.notifier).fetchRoute(
+          findOrigin: () async {
+            final fix = await location.refreshLocation();
+            return fix == null ? null : LatLng(fix.latitude, fix.longitude);
+          },
+          destination: destination,
+          destinationName: name,
+        );
+  }
+
+  Future<void> _planCheckIn(SafeRouteState route) async {
+    final owner = ref.read(currentUserProvider)?.uid;
+    final timer = ref.read(checkInProvider.notifier);
+    await timer.ready;
+    if (!mounted ||
+        ref.read(currentUserProvider)?.uid != owner ||
+        ref.read(safeRouteProvider).destination != route.destination) return;
+    if (ref.read(checkInProvider).isActive) {
+      context.push(Routes.quickActions);
+      return;
+    }
+    final duration = await showDialog<Duration>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('When will you arrive?'),
+        children: [
+          for (final duration in CheckInPresets.durations)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialog, duration),
+              child: Text(CheckInPresets.formatDuration(duration)),
+            ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        duration == null ||
+        ref.read(currentUserProvider)?.uid != owner ||
+        ref.read(safeRouteProvider).destination != route.destination) return;
+    ref.read(checkInProvider.notifier).startTimer(
+          duration: duration,
+          destination: route.destinationName,
+        );
+    context.push(Routes.quickActions);
   }
 
   IconData _getModeIcon(LocationMode mode) {
     switch (mode) {
       case LocationMode.ghost:
-        return Icons.visibility_off_rounded;
+        return Icons.visibility_off;
       case LocationMode.smart:
-        return Icons.auto_awesome_rounded;
+        return Icons.auto_awesome;
       case LocationMode.guardian:
-        return Icons.verified_user_rounded;
+        return Icons.visibility;
     }
   }
 
-  void _updateCameraPosition(double lat, double lng) {
-    _mapController?.animateCamera(
-      gmaps.CameraUpdate.newLatLng(
-        gmaps.LatLng(lat, lng),
-      ),
-    );
+  Future<void> _updateCameraPosition(double lat, double lng) async {
+    if (_mapController.isCompleted) {
+      final controller = await _mapController.future;
+      controller.animateCamera(
+        CameraUpdate.newLatLng(LatLng(lat, lng)),
+      );
+    }
   }
 
   void _showModeSelector(BuildContext context, WidgetRef ref) {
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: isDark ? AppColors.borderDark : AppColors.border,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Location Privacy Mode',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Choose when and how your live GPS coordinates are shared.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isDark
-                        ? AppColors.textSecondaryDark
-                        : AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                _buildModeOption(
-                  context,
-                  ref,
-                  LocationMode.ghost,
-                  'Ghost Mode',
-                  'Share location strictly during emergency SOS activations.',
-                  Icons.visibility_off_rounded,
-                  isDark
-                      ? AppColors.textSecondaryDark
-                      : AppColors.textSecondary,
-                ),
-                _buildModeOption(
-                  context,
-                  ref,
-                  LocationMode.smart,
-                  'Smart Mode',
-                  'Auto-share at night or when travelling outside safe zones.',
-                  Icons.auto_awesome_rounded,
-                  isDark ? AppColors.warningDark : AppColors.warning,
-                ),
-                _buildModeOption(
-                  context,
-                  ref,
-                  LocationMode.guardian,
-                  'Guardian Mode',
-                  'Always visible to your configured emergency circle.',
-                  Icons.verified_user_rounded,
-                  isDark ? AppColors.brandDark : AppColors.brand,
-                ),
-              ],
-            ),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Location Privacy Mode',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 16),
+              _buildModeOption(
+                context,
+                ref,
+                LocationMode.ghost,
+                LocationMode.ghost.label,
+                LocationMode.ghost.description,
+                Icons.visibility_off,
+                Colors.grey,
+              ),
+              _buildModeOption(
+                context,
+                ref,
+                LocationMode.smart,
+                LocationMode.smart.label,
+                LocationMode.smart.description,
+                Icons.auto_awesome,
+                Colors.blue,
+              ),
+              _buildModeOption(
+                context,
+                ref,
+                LocationMode.guardian,
+                LocationMode.guardian.label,
+                LocationMode.guardian.description,
+                Icons.visibility,
+                AppColors.guardian,
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -770,331 +343,45 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   ) {
     final currentMode = ref.watch(settings.locationModeProvider);
     final isSelected = currentMode == modeValue;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: InkWell(
-        onTap: () {
-          ref
-              .read(settings.locationModeProvider.notifier)
-              .setLocationMode(modeValue);
-          Navigator.pop(context);
-        },
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? color.withValues(alpha: 0.1)
-                : (isDark
-                    ? AppColors.surfaceMutedDark
-                    : AppColors.surfaceMuted),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isSelected ? color : Colors.transparent,
-              width: 1.5,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, color: color, size: 18),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: isDark
-                            ? AppColors.textPrimaryDark
-                            : AppColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      description,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isDark
-                            ? AppColors.textSecondaryDark
-                            : AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (isSelected)
-                Icon(Icons.check_circle_rounded, color: color, size: 20),
-            ],
-          ),
-        ),
-      ),
+    return ListTile(
+      leading: Icon(icon, color: color),
+      title: Text(title),
+      subtitle: Text(description),
+      trailing: isSelected ? Icon(Icons.check_circle, color: color) : null,
+      onTap: () {
+        ref
+            .read(settings.locationModeProvider.notifier)
+            .setLocationMode(modeValue);
+        Navigator.pop(context);
+      },
     );
   }
 
-  /// Stitch Screen 11: Turn-by-turn Navigation HUD & Summary Sheet
-  Widget _buildRouteNavigationHUD(
-    BuildContext context,
-    WidgetRef ref,
-    SafeRouteState routeState,
-    bool isDark,
-  ) {
-    final route = routeState.currentRoute!;
-    final brand = isDark ? AppColors.brandDark : AppColors.brand;
+  /// Build the route info card when a route is active
+  Widget _buildRouteInfoCard(
+      BuildContext context, WidgetRef ref, SafeRouteState routeState) {
+    final route = routeState.currentRoute;
+    final checkInActive =
+        ref.watch(checkInProvider.select((state) => state.isActive));
 
     return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(
-          color: isDark ? AppColors.borderDark : AppColors.border,
-        ),
-      ),
+      color: AppColors.success.withValues(alpha: 0.1),
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Top telemetry bar: Time, Distance, Circle status
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      route.duration,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.5,
-                        color: brand,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '(${route.distance})',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? AppColors.textSecondaryDark
-                            : AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? AppColors.brandContainerDark
-                        : AppColors.brandContainer,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: brand,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        'Circle Tracking',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: brand,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-
-            // Deterrent Card (Stitch Screen 11)
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? AppColors.surfaceMutedDark
-                    : AppColors.surfaceMuted,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDark ? AppColors.borderDark : AppColors.border,
-                ),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.campaign_outlined,
-                      size: 20, color: AppColors.emergency),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Audible Deterrent Siren Ready',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          'Tap for instant 105dB strobe & audio alarm',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: isDark
-                                ? AppColors.textSecondaryDark
-                                : AppColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  OutlinedButton(
-                    onPressed: () => context.push(Routes.emergency),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.emergency,
-                      side: const BorderSide(color: AppColors.emergency),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
-                      minimumSize: Size.zero,
-                    ),
-                    child: const Text('ARM',
-                        style: TextStyle(
-                            fontSize: 11, fontWeight: FontWeight.w800)),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-
-            // Primary Action Button: "I Have Arrived Safely" (Stitch Screen 11)
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  ref.read(safeRouteProvider.notifier).clearRoute();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text(
-                            'Safe arrival confirmed! Trusted circle notified.')),
-                  );
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: brand,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  elevation: 2,
-                ),
-                icon: const Icon(Icons.check_circle_rounded, size: 20),
-                label: const Text(
-                  'I Have Arrived Safely',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-
-            // Secondary Actions Row
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                TextButton(
-                  onPressed: () {
-                    ref.read(safeRouteProvider.notifier).clearRoute();
-                  },
-                  child: const Text('End Navigation'),
-                ),
-                TextButton.icon(
-                  onPressed: () {
-                    final destination = ref.read(safeRouteProvider).destination;
-                    if (destination == null) return;
-                    final uri = Uri.parse(
-                      'https://www.google.com/maps/dir/?api=1&destination='
-                      '${destination.latitude},${destination.longitude}&travelmode=walking',
-                    );
-                    launchUrl(uri, mode: LaunchMode.externalApplication);
-                  },
-                  icon: const Icon(Icons.open_in_new_rounded, size: 14),
-                  label: const Text('Google/Apple Maps'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Default Safe Zone & Quick Destinations Summary HUD (Stitch Screen 10)
-  Widget _buildSafeZoneSummaryHUD(
-    BuildContext context,
-    WidgetRef ref,
-    SafeZoneState safeZoneState,
-    bool isDark,
-  ) {
-    final brand = isDark ? AppColors.brandDark : AppColors.brand;
-
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(
-          color: isDark ? AppColors.borderDark : AppColors.border,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
                 Container(
-                  width: 38,
-                  height: 38,
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: safeZoneState.isInSafeZone
-                        ? (isDark
-                            ? AppColors.brandContainerDark
-                            : AppColors.brandContainer)
-                        : (isDark
-                            ? const Color(0xFF422B14)
-                            : const Color(0xFFFAF1E3)),
-                    borderRadius: BorderRadius.circular(12),
+                    color: AppColors.success.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Icon(
-                    safeZoneState.isInSafeZone
-                        ? Icons.shield_rounded
-                        : Icons.explore_outlined,
-                    color: safeZoneState.isInSafeZone
-                        ? brand
-                        : (isDark ? AppColors.warningDark : AppColors.warning),
-                    size: 20,
-                  ),
+                  child: const Icon(Icons.directions_walk,
+                      color: AppColors.success),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1102,113 +389,145 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        safeZoneState.isInSafeZone
-                            ? 'Inside Safe Zone'
-                            : 'Outside Safe Zones',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                        'Route to ${routeState.destinationName ?? "Destination"}',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      if (routeState.errorMessage != null)
+                        Text(routeState.errorMessage!),
+                      if (route != null)
+                        Wrap(
+                          spacing: 12,
+                          children: [
+                            Text(
+                              route.duration,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            Text(
+                              route.distance,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
                         ),
+                      if (route != null) ...[
+                        for (final warning in route.warnings) Text(warning),
+                        const _GoogleMapsAttribution(),
+                      ],
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Clear route',
+                  onPressed: () {
+                    ref.read(safeRouteProvider.notifier).clearRoute();
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () async {
+                  final destination = routeState.destination!;
+                  final url = Uri.https('www.google.com', '/maps/dir/', {
+                    'api': '1',
+                    'destination':
+                        '${destination.latitude},${destination.longitude}',
+                    'travelmode': 'walking',
+                    'dir_action': 'navigate',
+                  });
+                  try {
+                    if (await launchUrl(url,
+                        mode: LaunchMode.externalApplication)) return;
+                  } catch (_) {
+                    // The browser or Maps app may be unavailable.
+                  }
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                          content: Text('Could not open Google Maps.')),
+                    );
+                  }
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.navigation),
+                label: const Text('Open walking directions'),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => _planCheckIn(routeState),
+              icon: const Icon(Icons.timer_outlined),
+              label: Text(checkInActive
+                  ? 'View current check-in'
+                  : 'Set arrival check-in'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Build the default info card (no route active)
+  Widget _buildDefaultInfoCard(
+      BuildContext context, WidgetRef ref, SafeZoneState safeZoneState) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: AppColors.guardian.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.shield, color: AppColors.guardian),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Safe Zones',
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
                       Text(
-                        safeZoneState.isInSafeZone
-                            ? 'Monitored at ${safeZoneState.currentZone?.name ?? "Protected Area"}'
-                            : '${safeZoneState.zones.length} safe zones configured',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? AppColors.textSecondaryDark
-                              : AppColors.textSecondary,
-                        ),
+                        '${safeZoneState.zones.length} zones • ${safeZoneState.isInSafeZone ? "In safe zone" : "Outside zones"}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: safeZoneState.isInSafeZone
+                                  ? AppColors.success
+                                  : Colors.grey,
+                            ),
                       ),
                     ],
                   ),
                 ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: safeZoneState.isInSafeZone
-                        ? (isDark
-                            ? AppColors.brandContainerDark
-                            : AppColors.brandContainer)
-                        : (isDark
-                            ? const Color(0xFF422B14)
-                            : const Color(0xFFFAF1E3)),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    safeZoneState.isInSafeZone ? 'Protected' : 'Monitoring',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: safeZoneState.isInSafeZone
-                          ? brand
-                          : (isDark
-                              ? AppColors.warningDark
-                              : AppColors.warning),
-                    ),
-                  ),
-                ),
               ],
             ),
-            const SizedBox(height: 14),
-
-            // Quick destination walking route triggers
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => _showSafeRouteDialog(context),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      side: BorderSide(
-                        color: isDark ? AppColors.borderDark : AppColors.border,
-                      ),
-                    ),
-                    icon: Icon(Icons.directions_walk_rounded,
-                        size: 18, color: brand),
-                    label: Text(
-                      'Walking Route',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: brand,
-                      ),
-                    ),
+                    onPressed: _showWalkingOptions,
+                    icon: const Icon(Icons.route, size: 18),
+                    label: const Text('Walking directions'),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 12),
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: () => context.push(Routes.safeZones),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      side: BorderSide(
-                        color: isDark ? AppColors.borderDark : AppColors.border,
-                      ),
-                    ),
-                    icon: Icon(Icons.shield_outlined,
-                        size: 18,
-                        color: isDark
-                            ? AppColors.textSecondaryDark
-                            : AppColors.textSecondary),
-                    label: Text(
-                      'Safe Zones',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: isDark
-                            ? AppColors.textPrimaryDark
-                            : AppColors.textPrimary,
-                      ),
-                    ),
+                    icon: const Icon(Icons.shield, size: 18),
+                    label: const Text('Safe Zones'),
                   ),
                 ),
               ],
@@ -1219,518 +538,445 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     );
   }
 
-  Set<gmaps.Circle> _buildSafeZoneCircles(SafeZoneState safeZoneState) {
-    final circles = <gmaps.Circle>{};
+  /// Build circles for safe zones visualization
+  Set<Circle> _buildSafeZoneCircles(SafeZoneState safeZoneState) {
+    final circles = <Circle>{};
+
     for (final zone in safeZoneState.zones) {
       if (!zone.isActive) continue;
+
       final isCurrentZone = safeZoneState.currentZone?.id == zone.id;
+
       circles.add(
-        gmaps.Circle(
-          circleId: gmaps.CircleId('safe-zone-${zone.id}'),
-          center: gmaps.LatLng(zone.latitude, zone.longitude),
+        Circle(
+          circleId: CircleId('zone_${zone.id}'),
+          center: LatLng(zone.latitude, zone.longitude),
           radius: zone.radius,
           fillColor: isCurrentZone
-              ? const Color(0xFF39705A).withValues(alpha: 0.18)
-              : const Color(0xFF244D3C).withValues(alpha: 0.08),
-          strokeColor: isCurrentZone
-              ? const Color(0xFF39705A)
-              : const Color(0xFF244D3C).withValues(alpha: 0.6),
-          strokeWidth: isCurrentZone ? 3 : 2,
+              ? AppColors.success.withValues(alpha: 0.2)
+              : AppColors.primary.withValues(alpha: 0.15),
+          strokeColor: isCurrentZone ? AppColors.success : AppColors.primary,
+          strokeWidth: 2,
         ),
       );
     }
+
     return circles;
   }
 
-  Set<gmaps.Marker> _buildMarkers(
-    LocationState locationState,
-    SafeZoneState safeZoneState,
-    bool isDark,
-  ) {
-    final markers = <gmaps.Marker>{};
+  /// Build markers including user location and safe zone centers
+  Set<Marker> _buildMarkers(
+      LocationState locationState, SafeZoneState safeZoneState) {
+    final markers = <Marker>{};
 
-    for (final zone in safeZoneState.zones) {
-      if (!zone.isActive) continue;
-      final isCurrent = safeZoneState.currentZone?.id == zone.id;
+    // Add user location marker
+    if (locationState.hasLocation) {
       markers.add(
-        gmaps.Marker(
-          markerId: gmaps.MarkerId('safe-zone-center-${zone.id}'),
-          position: gmaps.LatLng(zone.latitude, zone.longitude),
-          infoWindow: gmaps.InfoWindow(
-            title: zone.name,
-            snippet: isCurrent ? 'Current safe zone' : 'Saved safe zone',
+        Marker(
+          markerId: const MarkerId('current_location'),
+          position: LatLng(locationState.position!.latitude,
+              locationState.position!.longitude),
+          infoWindow: InfoWindow(
+            title: 'Last location fix',
+            snippet: locationState.displayCoordinates,
           ),
-          icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
-            isCurrent
-                ? gmaps.BitmapDescriptor.hueGreen
-                : gmaps.BitmapDescriptor.hueAzure,
-          ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose),
         ),
       );
     }
 
-    final route = ref.read(safeRouteProvider).currentRoute;
-    if (route != null && route.polylinePoints.isNotEmpty) {
-      final first = route.polylinePoints.first;
-      final last = route.polylinePoints.last;
-      markers
-        ..add(
-          gmaps.Marker(
-            markerId: const gmaps.MarkerId('route-origin'),
-            position: gmaps.LatLng(first.latitude, first.longitude),
-            infoWindow: const gmaps.InfoWindow(title: 'Route start'),
-            icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
-              gmaps.BitmapDescriptor.hueGreen,
-            ),
+    // Add safe zone markers
+    for (final zone in safeZoneState.zones) {
+      if (!zone.isActive) continue;
+
+      markers.add(
+        Marker(
+          markerId: MarkerId('zone_marker_${zone.id}'),
+          position: LatLng(zone.latitude, zone.longitude),
+          infoWindow: InfoWindow(
+            title: zone.name,
+            snippet: '${zone.radius.toInt()}m radius • ${zone.typeDisplayName}',
           ),
-        )
-        ..add(
-          gmaps.Marker(
-            markerId: const gmaps.MarkerId('route-destination'),
-            position: gmaps.LatLng(last.latitude, last.longitude),
-            infoWindow: gmaps.InfoWindow(
-              title: route.endAddress,
-            ),
-            icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
-              gmaps.BitmapDescriptor.hueRose,
-            ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(
+            safeZoneState.currentZone?.id == zone.id
+                ? BitmapDescriptor.hueGreen
+                : BitmapDescriptor.hueAzure,
           ),
-        );
+        ),
+      );
     }
 
     return markers;
   }
 
-  Set<gmaps.Polyline> _buildRoutePolylines(SafeRouteState routeState) {
-    final route = routeState.currentRoute;
-    if (route == null || route.polylinePoints.length < 2) {
-      return const <gmaps.Polyline>{};
-    }
-    final points = route.polylinePoints
-        .map((point) => gmaps.LatLng(point.latitude, point.longitude))
-        .toList(growable: false);
-    return {
-      gmaps.Polyline(
-        polylineId: const gmaps.PolylineId('guardian-walking-route-shadow'),
-        points: points,
-        color: const Color(0xFF173A2C).withValues(alpha: 0.35),
-        width: 9,
-        zIndex: 1,
-      ),
-      gmaps.Polyline(
-        polylineId: const gmaps.PolylineId('guardian-walking-route'),
-        points: points,
-        color: route.authoritativeGeometry
-            ? const Color(0xFF244D3C)
-            : const Color(0xFF9A6B22),
-        width: 5,
-        zIndex: 2,
-      ),
-    };
-  }
-
-  /// Show walking route destination picker dialog
-  void _showSafeRouteDialog(BuildContext context) {
-    showModalBottomSheet(
+  Future<void> _showWalkingOptions() async {
+    final owner = ref.read(currentUserProvider)?.uid;
+    final select = await showModalBottomSheet<Future<void> Function()>(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: isDark ? AppColors.borderDark : AppColors.border,
-                      borderRadius: BorderRadius.circular(2),
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Walking directions',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Get walking directions from your current location',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Colors.grey,
                     ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Get Walking Route',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Google supplies ordinary walking directions. Guardian does not label provider routes as verified safe.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isDark
-                        ? AppColors.textSecondaryDark
-                        : AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  'Saved Safe Zones',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: isDark
-                        ? AppColors.textPrimaryDark
-                        : AppColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Consumer(
-                  builder: (context, ref, child) {
-                    final zones = ref.watch(safeZoneProvider).zones;
-                    final locationState = ref.watch(locationProvider);
+              ),
+              const SizedBox(height: 16),
+              // Quick destinations
+              Text(
+                'Quick Destinations',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              Consumer(
+                builder: (context, ref, child) {
+                  final zones = ref.watch(safeZoneProvider).zones;
 
-                    if (zones.isEmpty) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Row(
-                          children: [
-                            Icon(Icons.info_outline_rounded,
-                                size: 16,
-                                color: isDark
-                                    ? AppColors.textSecondaryDark
-                                    : AppColors.textSecondary),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'No saved locations yet. Add safe places first.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isDark
-                                      ? AppColors.textSecondaryDark
-                                      : AppColors.textSecondary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }
-
-                    return Column(
-                      children: zones.take(4).map((zone) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: InkWell(
-                            onTap: () {
-                              Navigator.pop(context);
-
-                              if (!locationState.hasLocation) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'Current location not available yet.')),
-                                );
-                                return;
-                              }
-
-                              ref.read(safeRouteProvider.notifier).fetchRoute(
-                                    origin: LatLng(
-                                      locationState.position!.latitude,
-                                      locationState.position!.longitude,
-                                    ),
-                                    destination:
-                                        LatLng(zone.latitude, zone.longitude),
-                                    destinationName: zone.name,
-                                  );
+                  if (zones.isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: Column(
+                        children: [
+                          const Text(
+                              'No saved locations. Add Safe Zones first.'),
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            onPressed: () {
+                              Navigator.pop<Future<void> Function()>(context,
+                                  () async {
+                                await this.context.push(Routes.safeZones);
+                              });
                             },
-                            borderRadius: BorderRadius.circular(14),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 14, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? AppColors.surfaceMutedDark
-                                    : AppColors.surfaceMuted,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(_getZoneTypeIcon(zone.type),
-                                      size: 18,
-                                      color: isDark
-                                          ? AppColors.brandDark
-                                          : AppColors.brand),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      zone.name,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: isDark
-                                            ? AppColors.textPrimaryDark
-                                            : AppColors.textPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                  Icon(
-                                    Icons.arrow_forward_rounded,
-                                    size: 16,
-                                    color: isDark
-                                        ? AppColors.brandDark
-                                        : AppColors.brand,
-                                  ),
-                                ],
-                              ),
-                            ),
+                            icon: const Icon(Icons.add),
+                            label: const Text('Add Safe Zone'),
                           ),
-                        );
-                      }).toList(),
-                    );
-                  },
-                ),
-                const SizedBox(height: 12),
-                InkWell(
-                  onTap: () {
-                    Navigator.pop(context);
-                    _showDestinationSearchDialog(context, ref);
-                  },
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: isDark ? AppColors.borderDark : AppColors.border,
+                        ],
                       ),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.search_rounded,
-                            size: 18,
-                            color:
-                                isDark ? AppColors.brandDark : AppColors.brand),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            'Search custom address or place',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: isDark
-                                  ? AppColors.textPrimaryDark
-                                  : AppColors.textPrimary,
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          Icons.arrow_forward_ios_rounded,
-                          size: 12,
-                          color: isDark
-                              ? AppColors.textSecondaryDark
-                              : AppColors.textSecondary,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+                    );
+                  }
+
+                  return Column(
+                    children: zones
+                        .take(3)
+                        .map((zone) => ListTile(
+                              leading: Icon(_getZoneTypeIcon(zone.type)),
+                              title: Text(zone.name),
+                              subtitle: Text('${zone.radius.toInt()}m radius'),
+                              trailing: const Icon(Icons.directions,
+                                  color: AppColors.primary),
+                              onTap: () {
+                                Navigator.pop<Future<void> Function()>(
+                                    context,
+                                    () => _requestRoute(
+                                        LatLng(zone.latitude, zone.longitude),
+                                        zone.name));
+                              },
+                            ))
+                        .toList(),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              const Divider(),
+              // Custom destination search
+              ListTile(
+                leading: const Icon(Icons.search),
+                title: const Text('Search destination'),
+                subtitle: const Text('Enter an address or place'),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                onTap: () {
+                  Navigator.pop<Future<void> Function()>(
+                      context, _showDestinationSearchDialog);
+                },
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
+    if (mounted &&
+        ref.read(currentUserProvider)?.uid == owner &&
+        select != null) {
+      await select();
+    }
   }
 
   IconData _getZoneTypeIcon(SafeZoneType type) {
     switch (type) {
       case SafeZoneType.home:
-        return Icons.home_rounded;
+        return Icons.home;
       case SafeZoneType.work:
-        return Icons.work_rounded;
+        return Icons.work;
       case SafeZoneType.school:
-        return Icons.school_rounded;
+        return Icons.school;
       case SafeZoneType.gym:
-        return Icons.fitness_center_rounded;
+        return Icons.fitness_center;
       case SafeZoneType.custom:
-        return Icons.place_rounded;
+        return Icons.place;
     }
   }
 
-  /// Destination search modal with autocomplete
-  void _showDestinationSearchDialog(BuildContext context, WidgetRef ref) {
-    final searchController = TextEditingController();
-    Timer? debounce;
-
-    showModalBottomSheet(
+  Future<void> _showDestinationSearchDialog() async {
+    final owner = ref.read(currentUserProvider)?.uid;
+    final place = await showModalBottomSheet<PlaceDetails>(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: 0.75,
-        minChildSize: 0.5,
-        maxChildSize: 0.95,
-        expand: false,
-        builder: (context, scrollController) => Consumer(
-          builder: (context, ref, child) {
-            final searchState = ref.watch(placesSearchProvider);
-            final locationState = ref.watch(locationProvider);
-            final isDark = Theme.of(context).brightness == Brightness.dark;
-
-            return Column(
-              children: [
-                Container(
-                  margin: const EdgeInsets.only(top: 12, bottom: 12),
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: isDark ? AppColors.borderDark : AppColors.border,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: TextField(
-                    controller: searchController,
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      hintText: 'Search destination or landmark',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: searchController.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear_rounded),
-                              onPressed: () {
-                                searchController.clear();
-                                ref
-                                    .read(placesSearchProvider.notifier)
-                                    .clearSearch();
-                              },
-                            )
-                          : null,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        borderSide: BorderSide(
-                          color:
-                              isDark ? AppColors.borderDark : AppColors.border,
-                        ),
-                      ),
-                    ),
-                    onChanged: (value) {
-                      debounce?.cancel();
-                      debounce = Timer(const Duration(milliseconds: 400), () {
-                        final location = locationState.hasLocation
-                            ? LatLng(locationState.position!.latitude,
-                                locationState.position!.longitude)
-                            : null;
-                        ref
-                            .read(placesSearchProvider.notifier)
-                            .searchPlaces(value, location: location);
-                      });
-                    },
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: ListView(
-                    controller: scrollController,
-                    children: [
-                      if (searchState.isSearching)
-                        const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(32),
-                            child: CircularProgressIndicator(),
-                          ),
-                        )
-                      else if (searchState.predictions.isEmpty &&
-                          searchController.text.isNotEmpty)
-                        Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: Text(
-                              'No places found matching search.',
-                              style: TextStyle(
-                                color: isDark
-                                    ? AppColors.textSecondaryDark
-                                    : AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        ...searchState.predictions.map((prediction) => ListTile(
-                              leading: Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? AppColors.surfaceMutedDark
-                                      : AppColors.surfaceMuted,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  Icons.location_on_outlined,
-                                  size: 18,
-                                  color: isDark
-                                      ? AppColors.brandDark
-                                      : AppColors.brand,
-                                ),
-                              ),
-                              title: Text(
-                                prediction.mainText,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: prediction.secondaryText != null
-                                  ? Text(
-                                      prediction.secondaryText!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: isDark
-                                            ? AppColors.textSecondaryDark
-                                            : AppColors.textSecondary,
-                                      ),
-                                    )
-                                  : null,
-                              onTap: () async {
-                                final details = await ref
-                                    .read(placesSearchProvider.notifier)
-                                    .getPlaceDetails(prediction.placeId);
-
-                                if (details != null &&
-                                    locationState.hasLocation) {
-                                  if (!context.mounted) return;
-                                  Navigator.pop(context);
-
-                                  ref
-                                      .read(safeRouteProvider.notifier)
-                                      .fetchRoute(
-                                        origin: LatLng(
-                                          locationState.position!.latitude,
-                                          locationState.position!.longitude,
-                                        ),
-                                        destination: details.location,
-                                        destinationName: details.name,
-                                      );
-                                }
-                              },
-                            )),
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: const _DestinationSearchSheet(),
         ),
       ),
-    ).then((_) {
-      debounce?.cancel();
-      searchController.dispose();
+    );
+    if (mounted &&
+        ref.read(currentUserProvider)?.uid == owner &&
+        place != null) {
+      await _requestRoute(place.location, place.name);
+    }
+  }
+}
+
+class _WalkingLinks extends ConsumerStatefulWidget {
+  const _WalkingLinks();
+
+  @override
+  ConsumerState<_WalkingLinks> createState() => _WalkingLinksState();
+}
+
+class _WalkingLinksState extends ConsumerState<_WalkingLinks> {
+  final _destination = TextEditingController();
+  String? _coordinates;
+
+  @override
+  void dispose() {
+    _destination.dispose();
+    super.dispose();
+  }
+
+  Future<void> _open(String path, Map<String, String> parameters) async {
+    final uri = Uri.https('www.google.com', path, {'api': '1', ...parameters});
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
+        mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open Google Maps.')),
+      );
+    }
+  }
+
+  Future<void> _checkIn(String destination) async {
+    final owner = ref.read(currentUserProvider)?.uid;
+    final timer = ref.read(checkInProvider.notifier);
+    await timer.ready;
+    if (!mounted || owner != ref.read(currentUserProvider)?.uid) return;
+    if (!ref.read(checkInProvider).isActive) {
+      final duration = await showDialog<Duration>(
+        context: context,
+        builder: (dialog) => SimpleDialog(
+          title: const Text('When will you arrive?'),
+          children: [
+            for (final duration in CheckInPresets.durations)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialog, duration),
+                child: Text(CheckInPresets.formatDuration(duration)),
+              ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          duration == null ||
+          owner != ref.read(currentUserProvider)?.uid) return;
+      if (!ref.read(checkInProvider).isActive) {
+        timer.startTimer(duration: duration, destination: destination);
+      }
+    }
+    if (mounted) context.push(Routes.quickActions);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zones = ref.watch(safeZoneProvider).zones;
+    final name = _destination.text.trim();
+    final destination = _coordinates ?? name;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Walking directions')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            controller: _destination,
+            maxLength: 200,
+            decoration:
+                const InputDecoration(labelText: 'Destination or address'),
+            onChanged: (_) => setState(() => _coordinates = null),
+          ),
+          for (final zone in zones)
+            ListTile(
+              leading: const Icon(Icons.place_outlined),
+              title: Text(zone.name),
+              onTap: () => setState(() {
+                _destination.text = zone.name;
+                _coordinates = '${zone.latitude},${zone.longitude}';
+              }),
+            ),
+          FilledButton(
+            onPressed: destination.isEmpty
+                ? null
+                : () => _open('/maps/dir/', {
+                      'destination': destination,
+                      'travelmode': 'walking',
+                    }),
+            child: const Text('Open walking directions'),
+          ),
+          OutlinedButton(
+            onPressed: destination.isEmpty
+                ? null
+                : () => _open('/maps/search/', {'query': destination}),
+            child: const Text('Search in Google Maps'),
+          ),
+          TextButton(
+            onPressed: name.isEmpty ? null : () => _checkIn(name),
+            child: const Text('Set arrival check-in'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DestinationSearchSheet extends ConsumerStatefulWidget {
+  const _DestinationSearchSheet();
+
+  @override
+  ConsumerState<_DestinationSearchSheet> createState() =>
+      _DestinationSearchSheetState();
+}
+
+class _DestinationSearchSheetState
+    extends ConsumerState<_DestinationSearchSheet> {
+  final _search = TextEditingController();
+  Timer? _debounce;
+
+  void _searchFor(String value) {
+    _debounce?.cancel();
+    ref.read(placesSearchProvider.notifier).clearSearch();
+    final query = value.trim();
+    setState(() {
+      _debounce = query.isEmpty
+          ? null
+          : Timer(const Duration(milliseconds: 500), () {
+              if (!mounted) return;
+              final position = ref.read(locationProvider).position;
+              unawaited(ref.read(placesSearchProvider.notifier).searchPlaces(
+                  query,
+                  location: position == null
+                      ? null
+                      : LatLng(position.latitude, position.longitude)));
+            });
     });
   }
+
+  Future<void> _select(PlacePrediction prediction) async {
+    final place = await ref
+        .read(placesSearchProvider.notifier)
+        .getPlaceDetails(prediction.placeId);
+    if (place != null && mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context, place);
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = ref.watch(placesSearchProvider);
+    return DraggableScrollableSheet(
+      initialChildSize: 0.7,
+      minChildSize: 0.45,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (context, scrollController) => ListView(
+        controller: scrollController,
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            controller: _search,
+            autofocus: true,
+            onChanged: _searchFor,
+            decoration: InputDecoration(
+              labelText: 'Search for a destination',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _search.clear();
+                        _searchFor('');
+                      },
+                    ),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (result.isSearching || result.isLoadingDetails)
+            const LinearProgressIndicator(),
+          if (result.errorMessage case final String message)
+            Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(message)),
+          if (!result.isSearching &&
+              result.errorMessage == null &&
+              result.predictions.isEmpty &&
+              _search.text.trim().isNotEmpty &&
+              _debounce?.isActive != true)
+            const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('No destinations found')),
+          for (final prediction in result.predictions)
+            ListTile(
+              leading: const Icon(Icons.location_on),
+              title: Text(prediction.mainText),
+              subtitle: prediction.secondaryText == null
+                  ? null
+                  : Text(prediction.secondaryText!),
+              onTap: result.isLoadingDetails ? null : () => _select(prediction),
+            ),
+          if (result.predictions.isNotEmpty) const _GoogleMapsAttribution(),
+        ],
+      ),
+    );
+  }
+}
+
+class _GoogleMapsAttribution extends StatelessWidget {
+  const _GoogleMapsAttribution();
+
+  @override
+  Widget build(BuildContext context) => Text('Google Maps',
+      maxLines: 1,
+      style: TextStyle(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white
+            : const Color(0xFF1F1F1F),
+        fontSize: 12,
+        fontWeight: FontWeight.w400,
+      ));
 }

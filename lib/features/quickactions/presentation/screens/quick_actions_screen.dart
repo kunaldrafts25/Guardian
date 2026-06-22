@@ -6,10 +6,14 @@
  */
 
 import 'package:flutter/material.dart';
+import 'package:guardian/core/providers/sos_settings_provider.dart';
+import 'package:guardian/core/providers/sos_trigger_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:guardian/app/theme/app_theme.dart';
+import 'package:guardian/core/services/fake_call_service.dart';
 import 'package:guardian/core/providers/check_in_provider.dart';
-import 'package:guardian/core/providers/sos_settings_provider.dart';
+import 'package:guardian/core/providers/emergency_provider.dart';
+import 'package:guardian/features/fakecall/presentation/screens/fake_call_screen.dart';
 
 class QuickActionsScreen extends ConsumerWidget {
   const QuickActionsScreen({super.key});
@@ -33,6 +37,25 @@ class QuickActionsScreen extends ConsumerWidget {
               const SizedBox(height: 24),
             ],
 
+            // Fake Call Section
+            Text(
+              'Fake Call',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Simulate a call while Guardian is open. The schedule ends when the app closes.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Colors.grey,
+                  ),
+            ),
+            const SizedBox(height: 12),
+            _buildFakeCallSection(context),
+
+            const SizedBox(height: 32),
+
             // Check-In Timer Section
             Text(
               'Check-In Timer',
@@ -42,32 +65,22 @@ class QuickActionsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '"I\'ll be home by X" - contacts notified if you don\'t check in',
+              supportsAutomaticCheckInSms
+                  ? 'With SMS permission, Guardian tries to text your trusted contacts five minutes after a missed check-in while the app is running.'
+                  : 'Set a timer to check in when you arrive. This build does not send automatic check-in texts.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Colors.grey,
                   ),
             ),
             const SizedBox(height: 12),
             _buildCheckInSection(context, ref, checkInState),
+            if (checkInState.notificationStatus != null)
+              Text(checkInState.notificationStatus!),
 
-            const SizedBox(height: 32),
-
-            // Shake to SOS Section
-            Text(
-              'Shake to SOS',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Shake your phone 3 times quickly to trigger SOS',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.grey,
-                  ),
-            ),
-            const SizedBox(height: 12),
-            _buildShakeSection(context, ref),
+            if (SosTriggerNotifier.supportsSensorTriggers) ...[
+              const SizedBox(height: 32),
+              _buildShakeSection(ref),
+            ],
           ],
         ),
       ),
@@ -80,8 +93,8 @@ class QuickActionsScreen extends ConsumerWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: state.isOverdue
-            ? AppColors.error.withValues(alpha: 0.1)
-            : AppColors.primary.withValues(alpha: 0.1),
+            ? AppColors.error.withOpacity(0.1)
+            : AppColors.primary.withOpacity(0.1),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: state.isOverdue ? AppColors.error : AppColors.primary,
@@ -115,13 +128,6 @@ class QuickActionsScreen extends ConsumerWidget {
                           : '${state.remainingTimeFormatted} remaining',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    if (state.nativeScheduled && !state.exactAlarm)
-                      Text(
-                        'Android may delay this check-in because exact alarms are unavailable.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: AppColors.warning,
-                            ),
-                      ),
                   ],
                 ),
               ),
@@ -154,6 +160,71 @@ class QuickActionsScreen extends ConsumerWidget {
     );
   }
 
+  Widget _buildFakeCallSection(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            // Preset callers
+            ...FakeCaller.presets.map((caller) => ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: AppColors.secondary.withOpacity(0.2),
+                    child: Text(caller.name[0]),
+                  ),
+                  title: Text(caller.name),
+                  subtitle: Text(caller.number),
+                  trailing: PopupMenuButton<Duration>(
+                    icon: const Icon(Icons.schedule),
+                    onSelected: (delay) {
+                      final navigator =
+                          Navigator.of(context, rootNavigator: true);
+                      final providers =
+                          ProviderScope.containerOf(context, listen: false);
+                      FakeCallService.scheduleCall(
+                        caller: caller,
+                        delay: delay,
+                        onRing: () {
+                          if (!navigator.mounted ||
+                              WidgetsBinding.instance.lifecycleState !=
+                                  AppLifecycleState.resumed ||
+                              providers.read(emergencyProvider).state !=
+                                  SosState.idle) {
+                            FakeCallService.endCall();
+                            return;
+                          }
+                          navigator.push(MaterialPageRoute<void>(
+                            builder: (_) => FakeCallScreen(caller: caller),
+                          ));
+                        },
+                      );
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                              'Call from ${caller.name} in ${FakeCallService.formatDelay(delay)}'),
+                          action: SnackBarAction(
+                              label: 'Cancel',
+                              onPressed: FakeCallService.cancelScheduledCall),
+                        ),
+                      );
+                    },
+                    itemBuilder: (_) => FakeCallService.delayOptions
+                        .map(
+                          (delay) => PopupMenuItem(
+                            value: delay,
+                            child: Text(
+                                'In ${FakeCallService.formatDelay(delay)}'),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                )),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildCheckInSection(
       BuildContext context, WidgetRef ref, CheckInState state) {
     if (state.isActive) {
@@ -179,9 +250,11 @@ class QuickActionsScreen extends ConsumerWidget {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => ref
-                          .read(checkInProvider.notifier)
-                          .extendTimer(const Duration(minutes: 15)),
+                      onPressed: state.canExtend
+                          ? () => ref
+                              .read(checkInProvider.notifier)
+                              .extendTimer(const Duration(minutes: 15))
+                          : null,
                       child: const Text('+15 min'),
                     ),
                   ),
@@ -230,20 +303,19 @@ class QuickActionsScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildShakeSection(BuildContext context, WidgetRef ref) {
+  Widget _buildShakeSection(WidgetRef ref) {
     final enabled = ref.watch(shakeToSosEnabledProvider);
+    final receivingMotion = ref.watch(
+        sosTriggerProvider.select((state) => state.shakeDetectionActive));
     return Card(
-      child: ListTile(
-        leading: const Icon(Icons.vibration, color: AppColors.warning),
+      child: SwitchListTile(
+        secondary: const Icon(Icons.vibration, color: AppColors.warning),
         title: const Text('Shake to SOS'),
-        subtitle: const Text('Shake 3 times in 2 seconds to trigger'),
-        trailing: Switch(
-          value: enabled,
-          onChanged: (value) => ref
-              .read(sosSettingsProvider.notifier)
-              .setShakeToSosEnabled(value),
-          activeThumbColor: AppColors.primary,
-        ),
+        subtitle: Text(enabled && !receivingMotion
+            ? 'Waiting for motion sensor readings.'
+            : 'Shake three times within two seconds while Guardian is visible to start a cancellable countdown.'),
+        value: enabled,
+        onChanged: ref.read(sosSettingsProvider.notifier).setShakeToSosEnabled,
       ),
     );
   }
