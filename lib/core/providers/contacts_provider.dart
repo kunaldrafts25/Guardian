@@ -1,17 +1,21 @@
+/*
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
+ *
+ * Contacts Provider - Emergency contacts management
+ */
+
 import 'dart:async';
 import 'dart:convert';
-
-import 'package:drift/drift.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:guardian/core/database/guardian_database.dart';
-import 'package:guardian/core/models/user_model.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
-import 'package:guardian/core/services/aws_auth_service.dart';
-import 'package:guardian/core/services/safety_service_bridge.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:guardian/core/models/user_model.dart';
 import 'package:guardian/core/utils/logger.dart';
+import 'package:guardian/core/utils/validation_utils.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uuid/uuid.dart';
 
+/// Contact state with list management
 class ContactsState {
   final List<EmergencyContact> contacts;
   final bool isLoading;
@@ -27,366 +31,232 @@ class ContactsState {
     List<EmergencyContact>? contacts,
     bool? isLoading,
     String? errorMessage,
-    bool clearError = false,
   }) {
     return ContactsState(
       contacts: contacts ?? this.contacts,
       isLoading: isLoading ?? this.isLoading,
-      errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
+      errorMessage: errorMessage,
     );
   }
 
+  /// Get primary contact
   EmergencyContact? get primaryContact =>
-      contacts.where((contact) => contact.isPrimary).firstOrNull;
+      contacts.where((c) => c.isPrimary).firstOrNull;
 
+  /// Number of contacts
   int get count => contacts.length;
+
+  /// Max contacts allowed
   static const int maxContacts = 5;
+
+  /// Can add more contacts
   bool get canAddMore => contacts.length < maxContacts;
 }
 
-/// Drift is the sole runtime source of truth for emergency contacts.
-/// SharedPreferences is read only once to migrate older installations.
+/// Contacts state notifier with persistent storage
 class ContactsNotifier extends StateNotifier<ContactsState> {
-  static const _legacyStorageKey = 'guardian_emergency_contacts';
-  static const _migrationMarkerKey = 'guardian_contacts_drift_migrated_v1';
-
-  final GuardianDatabase _database;
-  final AwsAuthService _authService;
-  final String _ownerUserId;
-  final Uuid _uuid;
-  StreamSubscription<List<LocalContact>>? _subscription;
+  static const _legacyKey = 'guardian_emergency_contacts';
+  static const _storage = FlutterSecureStorage();
+  final String _storageKey;
+  final String? _uid;
   late final Future<void> ready;
+  Future<void> _write = Future.value();
+  bool _loaded = false;
 
-  ContactsNotifier({
-    required GuardianDatabase database,
-    required String ownerUserId,
-    AwsAuthService? authService,
-    Uuid uuid = const Uuid(),
-  })  : _database = database,
-        _authService = authService ?? AwsAuthService.instance,
-        _ownerUserId = ownerUserId,
-        _uuid = uuid,
+  ContactsNotifier({String? userId})
+      : _uid = userId,
+        _storageKey = '${_legacyKey}_${userId ?? "guest"}',
         super(const ContactsState(isLoading: true)) {
-    ready = _initialize();
+    ready = _loadContacts();
   }
 
-  Future<void> _initialize() async {
+  Future<void> _loadContacts() async {
     try {
-      if (_ownerUserId.isEmpty) {
-        state = const ContactsState(
-          errorMessage: 'Sign in to access emergency contacts.',
-        );
-        return;
-      }
-      await _migrateLegacyContacts();
-      final contacts = await _database.getAllContacts(_ownerUserId);
-      await _publishNativeSnapshot(contacts);
+      final prefs = await SharedPreferences.getInstance();
+      final saved = await _storage.read(key: _storageKey);
+      final legacy = _uid == null ? null : prefs.getString(_legacyKey);
+      final stored = saved ?? legacy;
+      final contacts = stored == null
+          ? <EmergencyContact>[]
+          : (jsonDecode(stored) as List)
+              .map((item) =>
+                  EmergencyContact.fromJson(item as Map<String, dynamic>))
+              .where((contact) => !_isLegacySample(contact))
+              .toList();
       if (!mounted) return;
-      state = ContactsState(contacts: contacts.map(_toModel).toList());
-      _subscription = _database.watchContacts(_ownerUserId).listen(
-        (rows) {
+      if (contacts.isNotEmpty &&
+          !contacts.any((contact) => contact.isPrimary)) {
+        final first = contacts.first;
+        contacts[0] = EmergencyContact(
+            id: first.id,
+            name: first.name,
+            phone: first.phone,
+            relation: first.relation,
+            isPrimary: true);
+      }
+      if (saved == null && legacy != null) {
+        try {
+          await _storage.write(key: _storageKey, value: _encode(contacts));
+          await prefs.remove(_legacyKey);
+        } catch (error) {
+          Logger.warning(
+              'Could not migrate emergency contacts: ${error.runtimeType}');
           if (mounted) {
-            state = ContactsState(contacts: rows.map(_toModel).toList());
-            unawaited(_publishNativeSnapshot(rows));
-          }
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          Logger.error(
-              'Failed to observe emergency contacts', error, stackTrace);
-          if (mounted) {
-            state = state.copyWith(
-              isLoading: false,
-              errorMessage: 'Emergency contacts could not be loaded.',
+            state = ContactsState(
+              contacts: contacts,
+              errorMessage:
+                  'Could not move emergency contacts to secure storage.',
             );
           }
-        },
-      );
-      unawaited(_bootstrapFromCloudIfEmpty());
-    } catch (error, stackTrace) {
-      Logger.error(
-          'Failed to initialize emergency contacts', error, stackTrace);
-      if (mounted) {
-        state = const ContactsState(
-          errorMessage: 'Emergency contacts could not be loaded.',
-        );
+          return;
+        }
       }
+      _loaded = true;
+      if (mounted) state = ContactsState(contacts: contacts);
+    } catch (error) {
+      Logger.warning('Could not read emergency contacts: ${error.runtimeType}');
+      if (mounted)
+        state = state.copyWith(
+            isLoading: false,
+            errorMessage: 'Could not load emergency contacts.');
     }
   }
 
-  Future<void> _migrateLegacyContacts() async {
-    final preferences = await SharedPreferences.getInstance();
-    if (preferences.getBool(_migrationMarkerKey) == true) return;
+  bool _isLegacySample(EmergencyContact contact) =>
+      (contact.id == '1' &&
+          contact.name == 'Mom' &&
+          contact.phone == '+91 98765 43210') ||
+      (contact.id == '2' &&
+          contact.name == 'Dad' &&
+          contact.phone == '+91 98765 43211');
 
-    final existing = await _database.getAllContacts(_ownerUserId);
-    final encoded = preferences.getString(_legacyStorageKey);
-    if (existing.isEmpty && encoded != null && encoded.isNotEmpty) {
-      final decoded = jsonDecode(encoded);
-      if (decoded is! List) {
-        throw const FormatException('Legacy emergency contacts are not a list');
-      }
-      final contacts = decoded
-          .whereType<Map>()
-          .map((item) => EmergencyContact.fromJson(
-                Map<String, dynamic>.from(item),
-              ))
-          .where((contact) =>
-              contact.name.trim().isNotEmpty && contact.phone.trim().isNotEmpty)
-          .take(ContactsState.maxContacts)
-          .toList();
+  String _encode(List<EmergencyContact> contacts) =>
+      jsonEncode(contacts.map((c) => c.toJson()).toList());
 
-      await _database.transaction(() async {
-        final primaryIndex = contacts.indexWhere((item) => item.isPrimary);
-        for (var index = 0; index < contacts.length; index++) {
-          final contact = contacts[index];
-          await _database.upsertContactByKey(_toCompanion(
-            contact.copyWith(
-              id: contact.id.isEmpty ? _uuid.v4() : contact.id,
-              isPrimary: primaryIndex < 0 ? index == 0 : index == primaryIndex,
-            ),
-          ));
+  bool isDuplicatePhone(String phone, {String? exceptId}) {
+    if (!mounted) return false;
+    final number = ValidationUtils.normalizeSmsRecipient(phone);
+    return number != null &&
+        state.contacts.any((contact) =>
+            contact.id != exceptId &&
+            ValidationUtils.normalizeSmsRecipient(contact.phone) == number);
+  }
+
+  Future<bool> _saveContacts(
+      List<EmergencyContact>? Function(List<EmergencyContact>) update) {
+    final write = _write.then((_) async {
+      await ready;
+      if (!mounted || !_loaded) return false;
+      final contacts = update(state.contacts);
+      if (contacts == null) return false;
+      try {
+        await _storage.write(key: _storageKey, value: _encode(contacts));
+        if (mounted) state = state.copyWith(contacts: contacts);
+        return true;
+      } catch (error) {
+        Logger.warning(
+            'Could not save emergency contacts: ${error.runtimeType}');
+        if (mounted) {
+          state = state.copyWith(
+              errorMessage: 'Could not save emergency contacts.');
         }
+        return false;
+      }
+    });
+    _write = write.then<void>((_) {});
+    return write;
+  }
+
+  /// Add a new contact
+  Future<bool> addContact(EmergencyContact contact) =>
+      _saveContacts((contacts) {
+        if (contacts.length >= ContactsState.maxContacts) return null;
+        if (isDuplicatePhone(contact.phone)) {
+          state = state.copyWith(
+              errorMessage: 'That phone number is already saved.');
+          return null;
+        }
+        final primary = contacts.isEmpty || contact.isPrimary;
+        return [
+          ...contacts.map((item) => primary ? _withPrimary(item, false) : item),
+          EmergencyContact(
+            id: contact.id.isEmpty
+                ? DateTime.now().microsecondsSinceEpoch.toString()
+                : contact.id,
+            name: contact.name,
+            phone: contact.phone,
+            relation: contact.relation,
+            isPrimary: primary,
+          ),
+        ];
       });
-    }
 
-    await preferences.setBool(_migrationMarkerKey, true);
-    await preferences.remove(_legacyStorageKey);
-  }
-
-  Future<void> _bootstrapFromCloudIfEmpty() async {
-    try {
-      if (await _database.hasContactRecords(_ownerUserId)) return;
-      final profile = await _authService.getUserProfile();
-      final rawContacts = profile?['emergency_contacts'];
-      if (rawContacts is! List || rawContacts.isEmpty) return;
-
-      final contacts = rawContacts
-          .whereType<Map>()
-          .map((item) => EmergencyContact.fromJson(
-                Map<String, dynamic>.from(item),
-              ))
-          .where((contact) =>
-              contact.name.trim().isNotEmpty && contact.phone.trim().isNotEmpty)
-          .take(ContactsState.maxContacts)
-          .toList();
-      await _database.transaction(() async {
-        if (await _database.hasContactRecords(_ownerUserId)) return;
-        final primaryIndex = contacts.indexWhere((item) => item.isPrimary);
-        for (var index = 0; index < contacts.length; index++) {
-          final contact = contacts[index];
-          await _database.upsertContactByKey(_toCompanion(
-            contact.copyWith(
-              id: contact.id.isEmpty ? _uuid.v4() : contact.id,
-              isPrimary: primaryIndex < 0 ? index == 0 : index == primaryIndex,
-            ),
-            pendingSync: false,
-          ));
+  /// Update a contact
+  Future<bool> updateContact(EmergencyContact contact) =>
+      _saveContacts((contacts) {
+        final previous =
+            contacts.where((item) => item.id == contact.id).firstOrNull;
+        if (previous == null) return null;
+        if (ValidationUtils.normalizeSmsRecipient(previous.phone) !=
+                ValidationUtils.normalizeSmsRecipient(contact.phone) &&
+            isDuplicatePhone(contact.phone, exceptId: contact.id)) {
+          state = state.copyWith(
+              errorMessage: 'That phone number is already saved.');
+          return null;
         }
+        return [
+          for (final item in contacts)
+            if (item.id == contact.id)
+              _withPrimary(contact, item.isPrimary)
+            else
+              item,
+        ];
       });
-    } catch (error, stackTrace) {
-      Logger.warning('Cloud contact bootstrap deferred: $error');
-      Logger.debug(stackTrace.toString());
-    }
-  }
 
-  EmergencyContact _toModel(LocalContact row) => EmergencyContact(
-        id: row.contactKey ?? row.id.toString(),
-        name: row.name,
-        phone: row.phone,
-        relation: row.relationship,
-        isPrimary: row.isPrimary,
-      );
-
-  Future<void> _reloadFromDatabase() async {
-    final rows = await _database.getAllContacts(_ownerUserId);
-    await _publishNativeSnapshot(rows);
-    if (mounted) {
-      state = ContactsState(contacts: rows.map(_toModel).toList());
-    }
-  }
-
-  Future<void> _publishNativeSnapshot(List<LocalContact> rows) async {
-    final latestUpdate = rows
-        .map((row) => row.updatedAt.millisecondsSinceEpoch)
-        .fold<int>(1, (latest, value) => value > latest ? value : latest);
-    await SafetyServiceBridge.updateEmergencySnapshot(
-      version: latestUpdate,
-      userId: _ownerUserId,
-      userName: _authService.currentUser?.displayName ??
-          _authService.currentPhone ??
-          'Guardian user',
-      contacts: rows
-          .map((row) => {'id': row.contactKey ?? '', 'phone': row.phone})
-          .toList(),
-    );
-  }
-
-  LocalContactsCompanion _toCompanion(
-    EmergencyContact contact, {
-    bool pendingSync = true,
-  }) {
-    return LocalContactsCompanion.insert(
-      ownerUserId: _ownerUserId,
-      contactKey: Value(contact.id),
-      contactUid: '',
-      name: contact.name.trim(),
-      phone: _normalizePhone(contact.phone),
-      relationship: Value(contact.relation.trim()),
-      isPrimary: Value(contact.isPrimary),
-      updatedAt: Value(DateTime.now()),
-      pendingSync: Value(pendingSync),
-    );
-  }
-
-  Future<void> addContact(EmergencyContact contact) async {
-    await ready;
-    _validateContact(contact);
-    final key = contact.id.isEmpty ? _uuid.v4() : contact.id;
-    final shouldBePrimary = state.contacts.isEmpty || contact.isPrimary;
-    await _database.transaction(() async {
-      if ((await _database.getAllContacts(_ownerUserId)).length >=
-          ContactsState.maxContacts) {
-        throw StateError(
-          'No more than ${ContactsState.maxContacts} emergency contacts are allowed.',
-        );
-      }
-      if (shouldBePrimary) await _clearPrimaryContacts();
-      await _database.upsertContactByKey(_toCompanion(contact.copyWith(
-        id: key,
-        isPrimary: shouldBePrimary,
-      )));
-    });
-    await _reloadFromDatabase();
-    Logger.info('Emergency contact added: ${contact.name}');
-  }
-
-  Future<void> updateContact(int index, EmergencyContact contact) async {
-    await ready;
-    if (index < 0 || index >= state.contacts.length) return;
-    _validateContact(contact);
-    final existing = state.contacts[index];
-    await _database.transaction(() async {
-      if (contact.isPrimary) await _clearPrimaryContacts();
-      await _database.upsertContactByKey(_toCompanion(contact.copyWith(
-        id: existing.id,
-      )));
-    });
-    await _reloadFromDatabase();
-    Logger.info('Emergency contact updated: ${contact.name}');
-  }
-
-  Future<void> removeContact(int index) async {
-    await ready;
-    if (index < 0 || index >= state.contacts.length) return;
-    final contact = state.contacts[index];
-    await _database.transaction(() async {
-      await _database.softDeleteContact(
-        _ownerUserId,
-        contact.id,
-        DateTime.now(),
-      );
-      if (contact.isPrimary) {
-        final remaining = await _database.getAllContacts(_ownerUserId);
-        if (remaining.isNotEmpty) {
-          await (_database.update(_database.localContacts)
-                ..where((row) => row.id.equals(remaining.first.id)))
-              .write(LocalContactsCompanion(
-            isPrimary: const Value(true),
-            updatedAt: Value(DateTime.now()),
-            pendingSync: const Value(true),
-          ));
+  /// Remove a contact
+  Future<bool> removeContact(String id) => _saveContacts((contacts) {
+        final remaining = contacts.where((item) => item.id != id).toList();
+        if (remaining.length == contacts.length) return null;
+        if (remaining.isNotEmpty && !remaining.any((item) => item.isPrimary)) {
+          remaining[0] = _withPrimary(remaining.first, true);
         }
-      }
-    });
-    await _reloadFromDatabase();
-    Logger.info('Emergency contact removed: ${contact.name}');
-  }
+        return remaining;
+      });
 
-  Future<void> setPrimaryContact(int index) async {
-    await ready;
-    if (index < 0 || index >= state.contacts.length) return;
-    final contact = state.contacts[index];
-    await _database.transaction(() async {
-      await _clearPrimaryContacts();
-      final row = await (_database.select(_database.localContacts)
-            ..where((candidate) =>
-                candidate.ownerUserId.equals(_ownerUserId) &
-                candidate.contactKey.equals(contact.id)))
-          .getSingle();
-      await (_database.update(_database.localContacts)
-            ..where((candidate) => candidate.id.equals(row.id)))
-          .write(LocalContactsCompanion(
-        isPrimary: const Value(true),
-        updatedAt: Value(DateTime.now()),
-        pendingSync: const Value(true),
-      ));
-    });
-    await _reloadFromDatabase();
-    Logger.info('Primary emergency contact set: ${contact.name}');
-  }
+  /// Set primary contact
+  Future<bool> setPrimaryContact(String id) => _saveContacts((contacts) {
+        if (!contacts.any((item) => item.id == id)) return null;
+        return contacts
+            .map((item) => _withPrimary(item, item.id == id))
+            .toList();
+      });
 
-  Future<void> clearContacts() async {
-    await ready;
-    final contacts = List<EmergencyContact>.of(state.contacts);
-    await _database.transaction(() async {
-      final now = DateTime.now();
-      for (final contact in contacts) {
-        await _database.softDeleteContact(_ownerUserId, contact.id, now);
-      }
-    });
-    await _reloadFromDatabase();
-    Logger.info('All emergency contacts removed');
-  }
+  /// Clear all contacts
+  Future<bool> clearContacts() => _saveContacts((_) => []);
 
-  Future<void> _clearPrimaryContacts() async {
-    await (_database.update(_database.localContacts)
-          ..where((contact) =>
-              contact.ownerUserId.equals(_ownerUserId) &
-              contact.isPrimary.equals(true) &
-              contact.deletedAt.isNull()))
-        .write(LocalContactsCompanion(
-      isPrimary: const Value(false),
-      updatedAt: Value(DateTime.now()),
-      pendingSync: const Value(true),
-    ));
-  }
-
-  void _validateContact(EmergencyContact contact) {
-    if (contact.name.trim().isEmpty) {
-      throw const FormatException('Contact name is required.');
-    }
-    _normalizePhone(contact.phone);
-  }
-
-  String _normalizePhone(String value) {
-    final normalized = value.trim().replaceAll(RegExp(r'[\s().-]'), '');
-    if (!RegExp(r'^\+[1-9][0-9]{7,14}$').hasMatch(normalized)) {
-      throw const FormatException(
-        'Use international format with country code, for example +919876543210.',
+  EmergencyContact _withPrimary(EmergencyContact contact, bool primary) =>
+      EmergencyContact(
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        relation: contact.relation,
+        isPrimary: primary,
       );
-    }
-    return normalized;
-  }
-
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
-  }
 }
 
+/// Contacts provider
 final contactsProvider =
     StateNotifierProvider<ContactsNotifier, ContactsState>((ref) {
-  final userId = ref.watch(currentUserProvider)?.uid ?? '';
   return ContactsNotifier(
-    database: ref.watch(databaseProvider),
-    ownerUserId: userId,
-  );
+      userId: ref.watch(currentUserProvider.select((user) => user?.uid)));
 });
 
+/// Primary contact provider
 final primaryContactProvider = Provider<EmergencyContact?>((ref) {
   return ref.watch(contactsProvider).primaryContact;
 });
 
+/// Contacts count provider
 final contactsCountProvider = Provider<int>((ref) {
   return ref.watch(contactsProvider).count;
 });

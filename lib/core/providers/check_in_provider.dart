@@ -1,590 +1,404 @@
-import 'dart:async';
+/*
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
+ *
+ * Check-In Timer Provider - "I'll be home by X" feature
+ */
 
-import 'package:drift/drift.dart' show Value;
-import 'package:flutter/foundation.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:guardian/core/database/guardian_database.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:guardian/core/models/user_model.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:guardian/core/providers/contacts_provider.dart';
-import 'package:guardian/core/providers/emergency_provider.dart';
-import 'package:guardian/core/services/aws_auth_service.dart';
 import 'package:guardian/core/services/notification_service.dart';
-import 'package:guardian/core/services/safety_service_bridge.dart';
 import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/utils/logger.dart';
-import 'package:uuid/uuid.dart';
 
-enum CheckInStatus { idle, active, awaitingConfirmation, escalated }
-
+/// Check-in timer state
 class CheckInState {
-  final CheckInStatus status;
-  final int? localId;
-  final String? operationId;
+  final bool isActive;
+  final bool canExtend;
   final DateTime? targetTime;
-  final DateTime? graceDeadline;
   final Duration? remainingTime;
   final String? destination;
-  final int escalationMinutes;
-  final String? errorMessage;
-  final bool nativeScheduled;
-  final bool exactAlarm;
+  final bool isOverdue;
+  final int overdueMinutes;
+  final String? notificationStatus;
 
   const CheckInState({
-    this.status = CheckInStatus.idle,
-    this.localId,
-    this.operationId,
+    this.isActive = false,
+    this.canExtend = false,
     this.targetTime,
-    this.graceDeadline,
     this.remainingTime,
     this.destination,
-    this.escalationMinutes = 5,
-    this.errorMessage,
-    this.nativeScheduled = false,
-    this.exactAlarm = false,
+    this.isOverdue = false,
+    this.overdueMinutes = 0,
+    this.notificationStatus,
   });
 
-  bool get isActive =>
-      status == CheckInStatus.active ||
-      status == CheckInStatus.awaitingConfirmation;
-  bool get isOverdue =>
-      status == CheckInStatus.awaitingConfirmation ||
-      status == CheckInStatus.escalated;
-  int get overdueMinutes => targetTime == null
-      ? 0
-      : DateTime.now().difference(targetTime!).inMinutes.clamp(0, 1 << 31);
-
-  String get remainingTimeFormatted {
-    final remaining = remainingTime;
-    if (remaining == null) return '--:--';
-    if (remaining <= Duration.zero) return 'Due now';
-    final hours = remaining.inHours;
-    final minutes = remaining.inMinutes % 60;
-    return hours > 0 ? '${hours}h ${minutes}m' : '${remaining.inMinutes}m';
-  }
-
   CheckInState copyWith({
-    CheckInStatus? status,
-    int? localId,
-    String? operationId,
+    bool? isActive,
+    bool? canExtend,
     DateTime? targetTime,
-    DateTime? graceDeadline,
     Duration? remainingTime,
     String? destination,
-    int? escalationMinutes,
-    String? errorMessage,
-    bool clearError = false,
-    bool? nativeScheduled,
-    bool? exactAlarm,
-  }) =>
-      CheckInState(
-        status: status ?? this.status,
-        localId: localId ?? this.localId,
-        operationId: operationId ?? this.operationId,
-        targetTime: targetTime ?? this.targetTime,
-        graceDeadline: graceDeadline ?? this.graceDeadline,
-        remainingTime: remainingTime ?? this.remainingTime,
-        destination: destination ?? this.destination,
-        escalationMinutes: escalationMinutes ?? this.escalationMinutes,
-        errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
-        nativeScheduled: nativeScheduled ?? this.nativeScheduled,
-        exactAlarm: exactAlarm ?? this.exactAlarm,
-      );
+    bool? isOverdue,
+    int? overdueMinutes,
+    String? notificationStatus,
+  }) {
+    return CheckInState(
+      isActive: isActive ?? this.isActive,
+      canExtend: canExtend ?? this.canExtend,
+      targetTime: targetTime ?? this.targetTime,
+      remainingTime: remainingTime ?? this.remainingTime,
+      destination: destination ?? this.destination,
+      isOverdue: isOverdue ?? this.isOverdue,
+      overdueMinutes: overdueMinutes ?? this.overdueMinutes,
+      notificationStatus: notificationStatus ?? this.notificationStatus,
+    );
+  }
+
+  /// Format remaining time for display
+  String get remainingTimeFormatted {
+    if (remainingTime == null) return '--:--';
+
+    final hours = remainingTime!.inHours;
+    final minutes = remainingTime!.inMinutes % 60;
+
+    if (hours > 0) {
+      return '${hours}h ${minutes}m';
+    }
+    return '${minutes}m';
+  }
 }
 
-class CheckInNotifier extends StateNotifier<CheckInState> {
-  static const _reminderNotificationId = 2001;
-  static const _channelId = 'guardian_checkin';
+typedef CheckInReminder = Future<List<EmergencyContact>> Function({
+  required String userName,
+  required List<EmergencyContact> contacts,
+  required int minutesOverdue,
+});
 
-  final Ref _ref;
-  final GuardianDatabase _database;
-  final String _ownerUserId;
-  final FlutterLocalNotificationsPlugin _notifications;
-  final Uuid _uuid;
-  Timer? _deadlineTimer;
-  Timer? _graceTimer;
-  Timer? _countdownTimer;
-  Future<void>? _escalationInFlight;
-  Future<void>? _nativeActionPoll;
-  DateTime? _lastNativeActionPoll;
+typedef CheckInArrival = Future<NotificationResult> Function({
+  required String userName,
+  required List<EmergencyContact> contacts,
+});
+
+/// Check-in timer notifier
+class CheckInNotifier extends StateNotifier<CheckInState> {
+  static const _storage = FlutterSecureStorage();
+  static final _pendingWrites = <String, Future<void>>{};
+  static const _uncertainReminder =
+      'Guardian could not confirm the overdue texts. Contact your trusted contacts directly.';
+
+  final String _storageKey;
+  final Future<List<EmergencyContact>> Function() _loadContacts;
+  final String _userName;
+  final bool _automaticSms;
+  final DateTime Function() _clock;
+  final CheckInReminder _sendReminder;
+  final CheckInArrival _sendArrival;
   late final Future<void> ready;
+  bool _restored = false;
+  Timer? _timer;
+  Future<List<EmergencyContact>>? _dispatch;
+  List<EmergencyContact> _confirmed = const [];
+  bool _claimed = false;
+  int _revision = 0;
 
   CheckInNotifier(
-    this._ref, {
-    required GuardianDatabase database,
-    required String ownerUserId,
-    FlutterLocalNotificationsPlugin? notifications,
-    Uuid uuid = const Uuid(),
-  })  : _database = database,
-        _ownerUserId = ownerUserId,
-        _notifications = notifications ?? FlutterLocalNotificationsPlugin(),
-        _uuid = uuid,
+    this._storageKey, {
+    required Future<List<EmergencyContact>> Function() loadContacts,
+    required String userName,
+    required bool automaticSms,
+    DateTime Function() clock = DateTime.now,
+    CheckInReminder sendReminder = NotificationService.sendCheckInReminder,
+    CheckInArrival sendArrival = NotificationService.sendSafeArrival,
+  })  : _loadContacts = loadContacts,
+        _userName = userName,
+        _automaticSms = automaticSms,
+        _clock = clock,
+        _sendReminder = sendReminder,
+        _sendArrival = sendArrival,
         super(const CheckInState()) {
-    ready = _initialize();
+    ready = _restore().whenComplete(() => _restored = true);
   }
 
-  Future<void> _initialize() async {
-    if (_ownerUserId.isEmpty) return;
+  bool _current(int revision) => mounted && _revision == revision;
+
+  Future<void> _restore() async {
+    final revision = _revision;
     try {
-      await _notifications.initialize(
-        const InitializationSettings(
-          android: AndroidInitializationSettings(
-              '@drawable/ic_notification_guardian'),
-          iOS: DarwinInitializationSettings(),
-        ),
-        onDidReceiveNotificationResponse: _onNotificationResponse,
+      await _pendingWrites[_storageKey];
+      final prefs = await SharedPreferences.getInstance();
+      final secure = await _storage.read(key: _storageKey);
+      final saved = secure ?? prefs.getString(_storageKey);
+      if (saved == null || !_current(revision)) return;
+      final data = jsonDecode(saved) as Map<String, dynamic>;
+      _claimed = data['notified'] == true;
+      _confirmed = (data['confirmed'] as List? ?? [])
+          .map(
+              (item) => EmergencyContact.fromJson(item as Map<String, dynamic>))
+          .toList();
+      state = CheckInState(
+        isActive: true,
+        canExtend: !_claimed,
+        targetTime: DateTime.fromMillisecondsSinceEpoch(data['time'] as int),
+        destination: data['destination'] as String?,
+        notificationStatus:
+            data['result'] as String? ?? (_claimed ? _uncertainReminder : null),
       );
-      final launch = await _notifications.getNotificationAppLaunchDetails();
-      final row = await _database.getActiveCheckIn(_ownerUserId);
-      if (!mounted || row == null) return;
-      if (await _applyPendingNativeActions(row)) return;
-      _restore(row);
-      final response = launch?.notificationResponse;
-      if (launch?.didNotificationLaunchApp == true && response != null) {
-        scheduleMicrotask(() => _onNotificationResponse(response));
-      }
-    } catch (error, stackTrace) {
-      Logger.error('Failed to restore check-in', error, stackTrace);
-      if (mounted) {
-        state = state.copyWith(errorMessage: 'Check-in could not be restored.');
+      if (secure == null) await _save();
+      if (_current(revision)) _watchDeadline();
+    } catch (error) {
+      Logger.warning(
+          'Could not restore the check-in timer: ${error.runtimeType}');
+      if (_current(revision)) {
+        state = state.copyWith(
+            notificationStatus: 'Could not restore the check-in timer.');
+        if (state.isActive) _watchDeadline();
       }
     }
   }
 
-  Future<bool> _applyPendingNativeActions(LocalCheckIn row) async {
-    final actions = await SafetyServiceBridge.getPendingCheckInActions();
-    for (final action in actions) {
-      if (action['operation_id'] != row.operationId ||
-          action['action'] != 'safe') {
-        continue;
+  Future<void> _save({bool includeStatus = true}) {
+    final snapshot = state;
+    final value = snapshot.isActive
+        ? jsonEncode({
+            'time': snapshot.targetTime!.millisecondsSinceEpoch,
+            'destination': snapshot.destination,
+            'notified': _claimed,
+            'result': includeStatus ? snapshot.notificationStatus : null,
+            'confirmed': _confirmed.map((contact) => contact.toJson()).toList(),
+          })
+        : null;
+    final previous = _pendingWrites[_storageKey] ?? Future<void>.value();
+    final write = previous.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      if (value != null) await _storage.write(key: _storageKey, value: value);
+      if (prefs.containsKey(_storageKey) && !await prefs.remove(_storageKey)) {
+        throw StateError('Could not clear the previous check-in record.');
       }
-      final changed = await _database.transitionCheckIn(
-        id: row.id,
-        fromStatuses: const ['active', 'awaiting_confirmation'],
-        status: 'arrived',
-        confirmedAt: DateTime.fromMillisecondsSinceEpoch(
-          (action['occurred_at_ms'] as num?)?.toInt() ??
-              DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
-      if (changed) {
-        await SafetyServiceBridge.acknowledgeCheckInAction(
-          action['action_id'] as String,
+      if (value == null) await _storage.delete(key: _storageKey);
+    });
+    final settled =
+        write.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _pendingWrites[_storageKey] = settled;
+    unawaited(settled.then((_) {
+      if (identical(_pendingWrites[_storageKey], settled)) {
+        _pendingWrites.remove(_storageKey);
+      }
+    }));
+    return write;
+  }
+
+  Future<void> _saveWithStatus(int revision) async {
+    try {
+      await _save();
+    } catch (error) {
+      Logger.warning(
+          'Could not persist the check-in timer: ${error.runtimeType}');
+      if (_current(revision)) {
+        state = state.copyWith(
+          notificationStatus:
+              'Could not save the check-in change. Keep Guardian open.',
         );
-        return true;
       }
     }
-    return false;
   }
 
-  void _restore(LocalCheckIn row) {
-    final graceDeadline = row.graceDeadlineAt ??
-        row.scheduledAt.add(Duration(minutes: row.escalationMinutes));
+  void startTimer({required Duration duration, String? destination}) {
+    if (duration <= Duration.zero || state.isActive) return;
+    if (!_restored) {
+      unawaited(ready.then((_) {
+        if (mounted) startTimer(duration: duration, destination: destination);
+      }));
+      return;
+    }
+    final revision = ++_revision;
+    _claimed = false;
+    _confirmed = const [];
+    _dispatch = null;
     state = CheckInState(
-      status: row.status == 'awaiting_confirmation'
-          ? CheckInStatus.awaitingConfirmation
-          : CheckInStatus.active,
-      localId: row.id,
-      operationId: row.operationId,
-      targetTime: row.scheduledAt,
-      graceDeadline: graceDeadline,
-      remainingTime: row.scheduledAt.difference(DateTime.now()),
-      destination: row.location,
-      escalationMinutes: row.escalationMinutes,
-    );
-    unawaited(_scheduleNative(row.operationId, row.scheduledAt, graceDeadline));
-    _evaluateAndSchedule();
-  }
-
-  Future<void> _scheduleNative(
-    String operationId,
-    DateTime deadline,
-    DateTime graceDeadline,
-  ) async {
-    final result = await SafetyServiceBridge.scheduleCheckIn(
-      operationId: operationId,
-      deadline: deadline,
-      graceDeadline: graceDeadline,
-    );
-    if (mounted && state.operationId == operationId) {
-      state = state.copyWith(
-        nativeScheduled: result.scheduled,
-        exactAlarm: result.exact,
-      );
-    }
-  }
-
-  Future<void> startTimer({
-    required Duration duration,
-    String? destination,
-    int escalationMinutes = 5,
-  }) async {
-    await ready;
-    if (duration <= Duration.zero) {
-      throw ArgumentError.value(duration, 'duration', 'Must be positive');
-    }
-    if (escalationMinutes < 1 || escalationMinutes > 60) {
-      throw RangeError.range(escalationMinutes, 1, 60, 'escalationMinutes');
-    }
-    _cancelTimers();
-    final now = DateTime.now();
-    final deadline = now.add(duration);
-    final graceDeadline = deadline.add(Duration(minutes: escalationMinutes));
-    final operationId = _uuid.v4();
-    final id = await _database.createCheckIn(LocalCheckInsCompanion.insert(
-      ownerUserId: Value(_ownerUserId),
-      operationId: Value(operationId),
-      title: 'Guardian Check-in',
-      scheduledAt: deadline,
-      graceDeadlineAt: Value(graceDeadline),
-      status: const Value('active'),
-      escalationMinutes: Value(escalationMinutes),
-      location: Value(destination),
-      updatedAt: Value(now),
-    ));
-    if (!mounted) return;
-    state = CheckInState(
-      status: CheckInStatus.active,
-      localId: id,
-      operationId: operationId,
-      targetTime: deadline,
-      graceDeadline: graceDeadline,
+      isActive: true,
+      canExtend: true,
+      targetTime: _clock().add(duration),
       remainingTime: duration,
       destination: destination,
-      escalationMinutes: escalationMinutes,
     );
-    await _scheduleNative(operationId, deadline, graceDeadline);
-    _evaluateAndSchedule();
+    unawaited(_saveWithStatus(revision));
+    _watchDeadline();
   }
 
-  void _evaluateAndSchedule() {
-    _cancelTimers();
-    final now = DateTime.now();
-    final deadline = state.targetTime;
-    final graceDeadline = state.graceDeadline;
-    if (deadline == null || graceDeadline == null) return;
-    if (!now.isBefore(graceDeadline)) {
-      scheduleMicrotask(_escalate);
-      return;
-    }
-    if (!now.isBefore(deadline)) {
-      scheduleMicrotask(_enterGracePeriod);
-      return;
-    }
-    _deadlineTimer = Timer(deadline.difference(now), _enterGracePeriod);
-    _startCountdown();
+  void _watchDeadline() {
+    _timer?.cancel();
+    refresh();
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => refresh());
   }
 
-  void _startCountdown() {
-    _countdownTimer?.cancel();
-    _updateRemaining();
-    _countdownTimer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => _updateRemaining(),
-    );
-  }
-
-  void _updateRemaining() {
-    final deadline = state.targetTime;
-    if (!mounted || deadline == null) return;
-    final remaining = deadline.difference(DateTime.now());
+  void refresh() {
+    if (!state.isActive) return;
+    final remaining = state.targetTime!.difference(_clock());
+    final overdue = remaining <= Duration.zero;
+    final minutes = overdue ? remaining.abs().inMinutes : 0;
     state = state.copyWith(
-      remainingTime: remaining.isNegative ? Duration.zero : remaining,
+      isOverdue: overdue,
+      overdueMinutes: minutes,
+      remainingTime: overdue ? Duration.zero : remaining,
     );
-    final now = DateTime.now();
-    if (_lastNativeActionPoll == null ||
-        now.difference(_lastNativeActionPoll!) >= const Duration(seconds: 5)) {
-      _lastNativeActionPoll = now;
-      _nativeActionPoll ??= _pollNativeSafeAction().whenComplete(() {
-        _nativeActionPoll = null;
-      });
-    }
-  }
-
-  Future<void> _pollNativeSafeAction() async {
-    final operationId = state.operationId;
-    if (operationId == null) return;
-    final actions = await SafetyServiceBridge.getPendingCheckInActions();
-    for (final action in actions) {
-      if (action['operation_id'] == operationId && action['action'] == 'safe') {
-        final changed = await checkIn();
-        if (changed) {
-          await SafetyServiceBridge.acknowledgeCheckInAction(
-            action['action_id'] as String,
-          );
-        }
-        return;
-      }
-    }
-  }
-
-  Future<void> _enterGracePeriod() async {
-    final id = state.localId;
-    final graceDeadline = state.graceDeadline;
-    if (id == null || graceDeadline == null || !mounted) return;
-    if (state.status == CheckInStatus.active) {
-      final changed = await _database.transitionCheckIn(
-        id: id,
-        fromStatuses: const ['active'],
-        status: 'awaiting_confirmation',
-      );
-      if (!changed) return;
-    }
-    state = state.copyWith(
-      status: CheckInStatus.awaitingConfirmation,
-      remainingTime: Duration.zero,
-    );
-    if (!state.nativeScheduled ||
-        kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android) {
-      await _showReminder();
-    }
-    final delay = graceDeadline.difference(DateTime.now());
-    if (delay <= Duration.zero) {
-      await _escalate();
-    } else {
-      _graceTimer = Timer(delay, _escalate);
-    }
-  }
-
-  Future<void> _showReminder() async {
-    try {
-      await _notifications.show(
-        _reminderNotificationId,
-        'Safety check-in due',
-        'Confirm you are safe within ${state.escalationMinutes} minutes or SOS will activate.',
-        const NotificationDetails(
-          android: AndroidNotificationDetails(
-            _channelId,
-            'Guardian Check-In',
-            channelDescription: 'Safety check-in confirmations',
-            importance: Importance.max,
-            priority: Priority.high,
-            actions: [
-              AndroidNotificationAction(
-                'confirm_safe',
-                "I'm safe",
-                cancelNotification: true,
-              ),
-              AndroidNotificationAction(
-                'trigger_sos',
-                'Need help',
-                cancelNotification: true,
-              ),
-            ],
-          ),
-          iOS:
-              DarwinNotificationDetails(categoryIdentifier: 'CHECKIN_CATEGORY'),
-        ),
-        payload: state.operationId,
-      );
-    } catch (error) {
-      Logger.warning('Could not show check-in reminder: $error');
-    }
-  }
-
-  void _onNotificationResponse(NotificationResponse response) {
-    if (response.actionId == 'confirm_safe') {
-      unawaited(checkIn().then((_) {}));
-    } else if (response.actionId == 'trigger_sos') {
-      unawaited(_escalate());
-    }
-  }
-
-  Future<void> _escalate() {
-    final inFlight = _escalationInFlight;
-    if (inFlight != null) return inFlight;
-    final operation = _performEscalation();
-    _escalationInFlight = operation;
-    return operation.whenComplete(() {
-      if (identical(_escalationInFlight, operation)) {
-        _escalationInFlight = null;
-      }
-    });
-  }
-
-  Future<void> _performEscalation() async {
-    final id = state.localId;
-    final operationId = state.operationId;
-    if (id == null || state.status == CheckInStatus.escalated) return;
-
-    // Android has an independent AlarmManager path. When it is scheduled,
-    // converge both timers on NativeEmergencyDispatcher using the same
-    // operation ID instead of creating a second Flutter SOS.
-    if (!kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android &&
-        state.nativeScheduled &&
-        operationId != null &&
-        operationId.isNotEmpty) {
-      final nativeEvent =
-          await SafetyServiceBridge.triggerCheckInEmergency(operationId);
-      if (nativeEvent != null) {
-        final imported = await _ref
-            .read(emergencyProvider.notifier)
-            .ingestNativeEmergencyEvent(nativeEvent);
-        if (imported) {
-          final eventId = nativeEvent['event_id']?.toString();
-          if (eventId != null && eventId.isNotEmpty) {
-            await SafetyServiceBridge.acknowledgeNativeEmergencyEventById(
-              eventId,
-            );
-          }
-          final emergency = _ref.read(emergencyProvider);
-          final changed = await _database.transitionCheckIn(
-            id: id,
-            fromStatuses: const ['active', 'awaiting_confirmation'],
-            status: 'escalated',
-            escalationAlertId: emergency.sosAlert?.id,
-          );
-          if (changed && mounted) {
-            _cancelTimers();
-            await _notifications.cancel(_reminderNotificationId);
-            state = state.copyWith(
-                status: CheckInStatus.escalated, clearError: true);
-          }
-          return;
-        }
-      }
-
-      Logger.warning(
-        'Canonical native check-in emergency was unavailable; '
-        'falling back to the Flutter SOS path.',
-      );
-    }
-
-    await _ref
-        .read(emergencyProvider.notifier)
-        .triggerEmergency(source: SosTriggerSource.scheduled);
-    final emergency = _ref.read(emergencyProvider);
-    if (!emergency.isActive || emergency.sosAlert == null) {
+    if (minutes >= 5 && _automaticSms && !_claimed) {
+      _claimed = true;
       state = state.copyWith(
-        errorMessage:
-            'Automatic SOS could not activate. Use the SOS button now.',
+        canExtend: false,
+        notificationStatus: 'Sending overdue check-in texts…',
       );
-      return;
-    }
-    final changed = await _database.transitionCheckIn(
-      id: id,
-      fromStatuses: const ['active', 'awaiting_confirmation'],
-      status: 'escalated',
-      escalationAlertId: emergency.sosAlert!.id,
-    );
-    if (changed && mounted) {
-      _cancelTimers();
-      await SafetyServiceBridge.cancelScheduledCheckIn();
-      await _notifications.cancel(_reminderNotificationId);
-      state = state.copyWith(status: CheckInStatus.escalated, clearError: true);
+      _dispatch = _notifyContacts(minutes, _revision);
     }
   }
 
-  Future<bool> checkIn() async {
-    await ready;
-    final id = state.localId;
-    if (id == null || state.status == CheckInStatus.escalated) return false;
-    final changed = await _database.transitionCheckIn(
-      id: id,
-      fromStatuses: const ['active', 'awaiting_confirmation'],
-      status: 'arrived',
-      confirmedAt: DateTime.now(),
-    );
-    if (!changed) return false;
-    _cancelTimers();
-    await SafetyServiceBridge.cancelScheduledCheckIn();
-    await _notifications.cancel(_reminderNotificationId);
-    state = const CheckInState();
+  Future<List<EmergencyContact>> _notifyContacts(
+      int minutes, int revision) async {
+    try {
+      // Persist the claim before reaching the phone so a restart cannot resend.
+      await _save(includeStatus: false);
+    } catch (error) {
+      Logger.warning(
+          'Could not save the check-in SMS attempt: ${error.runtimeType}');
+      if (_current(revision)) {
+        _claimed = false;
+        state = state.copyWith(
+          canExtend: true,
+          notificationStatus:
+              'Could not save the overdue alert. Guardian will retry.',
+        );
+      }
+      return const [];
+    }
+    if (!_current(revision)) return const [];
 
-    final contacts = _ref.read(contactsProvider).contacts;
-    if (contacts.isNotEmpty) {
-      final result = await NotificationService.sendSafeArrival(
-        userName: NotificationService.currentUserName,
+    List<EmergencyContact> confirmed = const [];
+    String status;
+    try {
+      final contacts =
+          EmergencyContact.distinctSmsRecipients(await _loadContacts());
+      if (!_current(revision)) return const [];
+      confirmed = await _sendReminder(
+        userName: _userName,
         contacts: contacts,
+        minutesOverdue: minutes,
       );
-      if (!result.success) {
-        Logger.warning(
-            'Safe-arrival notification was not accepted: ${result.error}');
+      status = contacts.isEmpty
+          ? 'No contacts are configured.'
+          : '${confirmed.length} of ${contacts.length} overdue text sends confirmed by the phone.';
+    } catch (error) {
+      Logger.warning('Check-in SMS attempt failed: ${error.runtimeType}');
+      status = _uncertainReminder;
+    }
+    if (_current(revision)) {
+      _confirmed = confirmed;
+      state = state.copyWith(notificationStatus: status);
+      await _saveWithStatus(revision);
+    }
+    return confirmed;
+  }
+
+  Future<void> checkIn() async {
+    if (!state.isActive) return;
+    final dispatch = _dispatch;
+    final previousRecipients = _confirmed;
+    final hadAttempt = _claimed;
+    final cancellation = cancelTimer();
+    final revision = _revision;
+    final contacts = EmergencyContact.distinctSmsRecipients(
+        await (dispatch ?? Future.value(previousRecipients)));
+    await cancellation;
+    if (!mounted || !_automaticSms) return;
+    if (contacts.isEmpty) {
+      if (hadAttempt &&
+          _current(revision) &&
+          state.notificationStatus == null) {
+        state = state.copyWith(
+          notificationStatus: 'No overdue text sends were confirmed.',
+        );
+      }
+      return;
+    }
+    try {
+      final result =
+          await _sendArrival(userName: _userName, contacts: contacts);
+      if (_current(revision) && state.notificationStatus == null) {
+        state = state.copyWith(
+          notificationStatus:
+              '${result.sentCount} of ${contacts.length} safe arrival text sends confirmed by the phone.',
+        );
+      }
+    } catch (error) {
+      Logger.warning('Safe arrival SMS failed: ${error.runtimeType}');
+      if (_current(revision) && state.notificationStatus == null) {
+        state = state.copyWith(
+            notificationStatus: 'Could not confirm safe arrival texts.');
       }
     }
-    return true;
   }
 
-  Future<void> cancelTimer() async {
-    await ready;
-    final id = state.localId;
-    if (id != null && state.status != CheckInStatus.escalated) {
-      await _database.transitionCheckIn(
-        id: id,
-        fromStatuses: const ['active', 'awaiting_confirmation'],
-        status: 'cancelled',
-      );
-    }
-    _cancelTimers();
-    await SafetyServiceBridge.cancelScheduledCheckIn();
-    await _notifications.cancel(_reminderNotificationId);
-    if (mounted) state = const CheckInState();
+  Future<void> cancelTimer() {
+    final revision = ++_revision;
+    _timer?.cancel();
+    state = const CheckInState();
+    return _saveWithStatus(revision);
   }
 
-  Future<void> extendTimer(Duration extension) async {
-    await ready;
-    final id = state.localId;
-    final currentDeadline = state.targetTime;
-    if (id == null || currentDeadline == null || extension <= Duration.zero) {
-      return;
-    }
-    final newDeadline = currentDeadline.add(extension);
-    final newGrace =
-        newDeadline.add(Duration(minutes: state.escalationMinutes));
-    final changed = await _database.extendCheckIn(
-      id: id,
-      scheduledAt: newDeadline,
-      graceDeadlineAt: newGrace,
-    );
-    if (!changed || !mounted) return;
-    await _notifications.cancel(_reminderNotificationId);
+  void extendTimer(Duration extension) {
+    if (!state.canExtend || extension <= Duration.zero) return;
+    final time = state.targetTime!;
+    final now = _clock();
+    final newTarget = (time.isBefore(now) ? now : time).add(extension);
     state = state.copyWith(
-      status: CheckInStatus.active,
-      targetTime: newDeadline,
-      graceDeadline: newGrace,
-      remainingTime: newDeadline.difference(DateTime.now()),
-      clearError: true,
-    );
-    await _scheduleNative(state.operationId!, newDeadline, newGrace);
-    _evaluateAndSchedule();
-  }
-
-  void _cancelTimers() {
-    _deadlineTimer?.cancel();
-    _graceTimer?.cancel();
-    _countdownTimer?.cancel();
-    _deadlineTimer = null;
-    _graceTimer = null;
-    _countdownTimer = null;
+        targetTime: newTarget, isOverdue: false, overdueMinutes: 0);
+    unawaited(_saveWithStatus(_revision));
+    refresh();
   }
 
   @override
   void dispose() {
-    _cancelTimers();
+    _timer?.cancel();
     super.dispose();
   }
 }
 
+bool get supportsAutomaticCheckInSms => SosService.supportsAutomaticSms;
+
+/// Check-in provider
 final checkInProvider =
     StateNotifierProvider<CheckInNotifier, CheckInState>((ref) {
-  ref.watch(currentUserProvider);
+  final user = ref.watch(currentUserProvider);
   return CheckInNotifier(
-    ref,
-    database: ref.read(databaseProvider),
-    ownerUserId: AwsAuthService.instance.currentUserId ?? '',
+    'check_in_${user?.uid ?? "guest"}',
+    loadContacts: () async {
+      final notifier = ref.read(contactsProvider.notifier);
+      await notifier.ready;
+      return notifier.mounted ? ref.read(contactsProvider).contacts : const [];
+    },
+    userName: user?.displayName ?? user?.phoneNumber ?? 'Guardian User',
+    automaticSms: supportsAutomaticCheckInSms,
   );
 });
 
-final isCheckInActiveProvider =
-    Provider<bool>((ref) => ref.watch(checkInProvider).isActive);
+/// Is check-in active provider
+final isCheckInActiveProvider = Provider<bool>((ref) {
+  return ref.watch(checkInProvider).isActive;
+});
 
-final isOverdueProvider =
-    Provider<bool>((ref) => ref.watch(checkInProvider).isOverdue);
+/// Is overdue provider
+final isOverdueProvider = Provider<bool>((ref) {
+  return ref.watch(checkInProvider).isOverdue;
+});
 
+/// Preset durations for check-in
 class CheckInPresets {
-  static const durations = [
+  static const List<Duration> durations = [
     Duration(minutes: 15),
     Duration(minutes: 30),
     Duration(minutes: 45),
@@ -592,7 +406,10 @@ class CheckInPresets {
     Duration(hours: 2),
   ];
 
-  static String formatDuration(Duration duration) => duration.inHours >= 1
-      ? '${duration.inHours} hour${duration.inHours > 1 ? 's' : ''}'
-      : '${duration.inMinutes} min';
+  static String formatDuration(Duration duration) {
+    if (duration.inHours >= 1) {
+      return '${duration.inHours} hour${duration.inHours > 1 ? 's' : ''}';
+    }
+    return '${duration.inMinutes} min';
+  }
 }

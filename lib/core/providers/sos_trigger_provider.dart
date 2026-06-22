@@ -6,40 +6,64 @@
  * 
  * Integrates:
  * - Shake detection
+ * - Triple-tap screen detection
+ * - Voice command triggers
  */
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
-import 'package:guardian/core/services/shake_detection_service.dart';
 import 'package:guardian/core/services/sos_service.dart';
+import 'package:guardian/core/services/sos_gesture_detector.dart';
 import 'package:guardian/core/services/safety_service_bridge.dart';
 import 'package:guardian/core/utils/logger.dart';
+import 'package:record/record.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 
 /// State for SOS triggers
 class SosTriggerState {
   final bool shakeDetectionActive;
+  final bool loudSoundActive;
+  final bool impactDetectionActive;
+  final bool practiceActive;
+  final SosTriggerSource? practiceSignal;
   final bool isEnabled;
-  final int shakeCount;
+  final int tapCount;
 
   const SosTriggerState({
     this.shakeDetectionActive = false,
+    this.loudSoundActive = false,
+    this.impactDetectionActive = false,
+    this.practiceActive = false,
+    this.practiceSignal,
     this.isEnabled = true,
-    this.shakeCount = 0,
+    this.tapCount = 0,
   });
 
   SosTriggerState copyWith({
     bool? shakeDetectionActive,
+    bool? loudSoundActive,
+    bool? impactDetectionActive,
+    bool? practiceActive,
+    SosTriggerSource? practiceSignal,
+    bool clearPracticeSignal = false,
     bool? isEnabled,
-    int? shakeCount,
+    int? tapCount,
   }) {
     return SosTriggerState(
       shakeDetectionActive: shakeDetectionActive ?? this.shakeDetectionActive,
+      loudSoundActive: loudSoundActive ?? this.loudSoundActive,
+      impactDetectionActive:
+          impactDetectionActive ?? this.impactDetectionActive,
+      practiceActive: practiceActive ?? this.practiceActive,
+      practiceSignal:
+          clearPracticeSignal ? null : practiceSignal ?? this.practiceSignal,
       isEnabled: isEnabled ?? this.isEnabled,
-      shakeCount: shakeCount ?? this.shakeCount,
+      tapCount: tapCount ?? this.tapCount,
     );
   }
 }
@@ -47,107 +71,210 @@ class SosTriggerState {
 /// SOS Trigger Notifier - Central hub for all SOS triggers
 class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
   final Ref _ref;
-  ShakeDetectionService? _shakeService;
   SafetyServiceBridge? _bridge;
+
+  static bool get supportsSensorTriggers =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+  bool _sensorsVisible = true;
+  bool _startingSound = false;
+  int _soundGeneration = 0;
+  int _impactGeneration = 0;
+  int _shakeGeneration = 0;
+  final _shakeDetector = ShakeSosDetector();
+  AudioRecorder? _recorder;
+  Future<void> _soundShutdown = Future.value();
+  StreamSubscription<Uint8List>? _audioSamples;
+  StreamSubscription<AccelerometerEvent>? _impactSamples;
+  StreamSubscription<AccelerometerEvent>? _shakeSamples;
+
+  // Multi-tap settings
+  static const int _tapsRequired = 3;
+  static const Duration _tapWindow = Duration(seconds: 2);
+  final _tapClock = Stopwatch()..start();
+  Duration? _firstTap;
+  Object? _tapSurface;
+  Timer? _tapResetTimer;
 
   SosTriggerNotifier(this._ref) : super(const SosTriggerState()) {
     Logger.info('🔧 SosTriggerNotifier initializing...');
     _initializeTriggers();
     _wireHardwarePanic();
+    _ref.listen(currentUserProvider.select((user) => user?.uid), (_, __) {
+      endPractice();
+      _shakeDetector.reset();
+      resetTapCount();
+      setImpactDetection(false);
+      unawaited(setLoudSoundDetection(false));
+    });
   }
 
-  /// Wire the hardware 3-tap power button panic to the real emergency flow.
-  /// When SafetyForegroundService fires onHardwarePanic, we bypass countdown
-  /// and call triggerFromHardwarePanic() immediately.
+  bool beginPractice() {
+    final emergency = _ref.read(emergencyProvider).state;
+    if (state.practiceActive ||
+        (emergency != SosState.idle && emergency != SosState.error)) {
+      return false;
+    }
+    resetTapCount();
+    _shakeDetector.reset();
+    setImpactDetection(false);
+    unawaited(setLoudSoundDetection(false));
+    state = state.copyWith(practiceActive: true, clearPracticeSignal: true);
+    return true;
+  }
+
+  void endPractice() {
+    if (!mounted || !state.practiceActive) return;
+    resetTapCount();
+    _shakeDetector.reset();
+    setImpactDetection(false);
+    unawaited(setLoudSoundDetection(false));
+    state = state.copyWith(practiceActive: false, clearPracticeSignal: true);
+  }
+
+  void setSensorsVisible(bool visible) {
+    _sensorsVisible = visible;
+    if (!visible) {
+      resetTapCount();
+      stopShakeDetection();
+      setImpactDetection(false);
+      unawaited(setLoudSoundDetection(false));
+    } else if (_ref.read(sosSettingsProvider).shakeToSosEnabled) {
+      startShakeDetection();
+    }
+  }
+
+  void setImpactDetection(bool enabled) {
+    if (!enabled) {
+      _impactGeneration++;
+      unawaited(_impactSamples?.cancel());
+      _impactSamples = null;
+      if (mounted && state.impactDetectionActive) {
+        state = state.copyWith(impactDetectionActive: false);
+      }
+      return;
+    }
+    if (!supportsSensorTriggers ||
+        !_sensorsVisible ||
+        _impactSamples != null ||
+        !state.isEnabled) return;
+    final detector = DropSosDetector();
+    final clock = Stopwatch()..start();
+    final timing = MotionSampleTiming();
+    final generation = ++_impactGeneration;
+    _impactSamples =
+        accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval)
+            .listen((event) {
+      if (!mounted ||
+          generation != _impactGeneration ||
+          !state.impactDetectionActive) return;
+      final sample = timing.accept(event.timestamp, clock.elapsed);
+      if (sample == null) {
+        detector.reset();
+      } else if (detector.add(event.x, event.y, event.z, sample)) {
+        _handleSignal(SosTriggerSource.impact, countdown: true);
+      }
+    }, onError: (Object _) {
+      if (generation == _impactGeneration) setImpactDetection(false);
+    }, onDone: () {
+      if (generation == _impactGeneration) setImpactDetection(false);
+    });
+    state = state.copyWith(impactDetectionActive: true);
+  }
+
+  Future<bool> setLoudSoundDetection(bool enabled) async {
+    if (!enabled) {
+      _soundGeneration++;
+      final samples = _audioSamples;
+      final recorder = _recorder;
+      _audioSamples = null;
+      _recorder = null;
+      _soundShutdown = _soundShutdown.then((_) async {
+        try {
+          await samples?.cancel();
+        } catch (error) {
+          Logger.warning(
+              'Could not unsubscribe from audio samples: ${error.runtimeType}');
+        } finally {
+          await _disposeRecorder(recorder);
+        }
+      });
+      if (mounted && state.loudSoundActive) {
+        state = state.copyWith(loudSoundActive: false);
+      }
+      await _soundShutdown;
+      return true;
+    }
+    if (!supportsSensorTriggers ||
+        !_sensorsVisible ||
+        _startingSound ||
+        !state.isEnabled) return false;
+    if (_recorder != null) return true;
+    _startingSound = true;
+    final generation = ++_soundGeneration;
+    AudioRecorder? recorder;
+    var started = false;
+    bool current() =>
+        mounted && _sensorsVisible && generation == _soundGeneration;
+    try {
+      await _soundShutdown;
+      if (!current()) return false;
+      final input = recorder = AudioRecorder();
+      if (!await input.hasPermission() || !current()) return false;
+      final stream = await input.startStream(const RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: LoudSoundSosDetector.sampleRate,
+        numChannels: 1,
+      ));
+      if (!current()) return false;
+      final detector = LoudSoundSosDetector();
+      final clock = Stopwatch()..start();
+      _audioSamples = stream.listen((data) {
+        if (current() && detector.add(data, receivedAt: clock.elapsed)) {
+          _handleSignal(SosTriggerSource.loudSound, countdown: true);
+        }
+      }, onError: (Object _) {
+        if (current()) unawaited(setLoudSoundDetection(false));
+      }, onDone: () {
+        if (current()) unawaited(setLoudSoundDetection(false));
+      });
+      _recorder = input;
+      started = true;
+      state = state.copyWith(loudSoundActive: true);
+      return true;
+    } catch (error) {
+      Logger.warning(
+          'Loud sound monitoring could not start: ${error.runtimeType}');
+      return false;
+    } finally {
+      if (!started) await _disposeRecorder(recorder);
+      _startingSound = false;
+    }
+  }
+
+  Future<void> _disposeRecorder(AudioRecorder? recorder) async {
+    if (recorder == null) return;
+    try {
+      await recorder.dispose();
+    } catch (error) {
+      Logger.warning('Could not release the microphone: ${error.runtimeType}');
+    }
+  }
+
+  /// Route Android's screen-state shortcut to practice or the live alert.
   void _wireHardwarePanic() {
     if (kIsWeb) return;
-    _bridge = SafetyServiceBridge();
-    _bridge!.onHardwarePanic = (event) {
-      Logger.info(
-          '🚨 Hardware panic received — triggering immediate CRITICAL SOS');
-      if (event['event_id'] != null) {
-        unawaited(_ingestNativeEvent(event));
-      } else {
-        unawaited(
-            _ref.read(emergencyProvider.notifier).triggerFromHardwarePanic());
-      }
+    _bridge = SafetyServiceBridge.instance;
+    _bridge!.onHardwarePanic = () {
+      Logger.info('Hardware panic signal received');
+      _handleSignal(SosTriggerSource.hardware);
     };
-    _bridge!.onSosTrigger = (event) {
-      final source = event['source'] as String? ?? 'unknown';
-      Logger.info('🚨 Native service SOS trigger: $source');
-      if (event['event_id'] != null) {
-        unawaited(_ingestNativeEvent(event));
-      } else if (source == 'ANDROID_POWER_GESTURE' ||
-          source == 'hardware_power_panic' ||
-          source == 'ANDROID_FALL' ||
-          source == 'fall_detected') {
-        unawaited(
-            _ref.read(emergencyProvider.notifier).triggerFromHardwarePanic());
-      } else if (source == 'ANDROID_SHAKE' || source == 'shake_sos') {
-        _triggerSosIfNotActive(SosTriggerSource.shake);
-      } else if (source == 'ROUTE_DEVIATION' || source == 'route_deviation') {
-        _triggerSosIfNotActive(SosTriggerSource.routeDeviation);
-      } else if (source == 'MULTI_TAP' || source == 'triple_tap') {
-        _triggerSosIfNotActive(SosTriggerSource.multiTap);
-      } else {
-        _triggerSosIfNotActive(SosTriggerSource.button);
-      }
-    };
-    _bridge!.onRouteDeviation = (deviationMeters) {
-      Logger.warning(
-          '⚠️ Route deviation evidence received: ${deviationMeters.round()}m. '
-          'Native confirmation policy owns escalation.');
-    };
-    _bridge!.onAnomalyDetected = (type, data) {
-      Logger.warning('🚨 Anomaly detected: $type, data: $data');
-
-      // P0-01: Native now emits trigger_authority=false for onAnomalyDetected to prevent double triggers.
-      // Canonical trigger is handled by onSosTrigger.
-      final bool hasAuthority = data['trigger_authority'] as bool? ?? true;
-      if (!hasAuthority) {
-        Logger.info('ℹ️ Anomaly evidence only — skipping emergency trigger');
-        return;
-      }
-
-      if (type == 'ANDROID_FALL' || type == 'fall_detected') {
-        unawaited(
-            _ref.read(emergencyProvider.notifier).triggerFromHardwarePanic());
-      } else if (type == 'ANDROID_SHAKE' || type == 'shake_sos') {
-        _triggerSosIfNotActive(SosTriggerSource.shake);
-      } else if (type == 'ROUTE_DEVIATION' || type == 'route_deviation') {
-        _triggerSosIfNotActive(SosTriggerSource.routeDeviation);
-      }
-    };
-    unawaited(_replayNativeEvents());
-  }
-
-  Future<void> _replayNativeEvents() async {
-    final events = await _bridge!.getPendingNativeEmergencyEvents();
-    for (final event in events) {
-      final imported = await _ingestNativeEvent(event);
-      if (!imported) break;
-    }
-  }
-
-  Future<bool> _ingestNativeEvent(Map<String, dynamic> event) async {
-    final eventId = event['event_id'] as String?;
-    if (eventId == null || eventId.isEmpty) return false;
-    final imported = await _ref
-        .read(emergencyProvider.notifier)
-        .ingestNativeEmergencyEvent(event);
-    if (imported) {
-      await _bridge!.acknowledgeNativeEmergencyEvent(eventId);
-    }
-    return imported;
   }
 
   /// Initialize all trigger sources based on settings
   void _initializeTriggers() {
-    // Skip on web
-    if (kIsWeb) {
-      Logger.info('📱 SOS triggers not available on web');
-      return;
-    }
+    if (!supportsSensorTriggers) return;
 
     final settings = _ref.read(sosSettingsProvider);
     Logger.info('📱 SOS Settings - Shake: ${settings.shakeToSosEnabled}');
@@ -174,38 +301,110 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
 
   /// Start listening for shake gestures
   void startShakeDetection() {
-    if (kIsWeb) return;
-    if (state.shakeDetectionActive) {
-      Logger.info('📱 Shake detection already active');
+    if (!supportsSensorTriggers ||
+        !_sensorsVisible ||
+        _shakeSamples != null ||
+        !state.isEnabled) {
       return;
     }
-
-    _shakeService = ShakeDetectionService.instance;
-    _shakeService!.startListening(
-      onShake: _onShakeDetected,
-    );
-
-    state = state.copyWith(shakeDetectionActive: true);
-    Logger.info('📱 ✅ Shake-to-SOS ACTIVATED');
+    final clock = Stopwatch()..start();
+    final timing = MotionSampleTiming();
+    final generation = ++_shakeGeneration;
+    _shakeSamples =
+        accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval)
+            .listen((event) {
+      if (!mounted || generation != _shakeGeneration) return;
+      final sample = timing.accept(event.timestamp, clock.elapsed);
+      if (sample == null) {
+        _shakeDetector.reset();
+        return;
+      }
+      if (!state.shakeDetectionActive) {
+        state = state.copyWith(shakeDetectionActive: true);
+      }
+      if (_shakeDetector.add(event.x, event.y, event.z, sample)) {
+        _handleSignal(SosTriggerSource.shake, countdown: true);
+      }
+    }, onError: (Object _) {
+      if (generation == _shakeGeneration) stopShakeDetection();
+    }, onDone: () {
+      if (generation == _shakeGeneration) stopShakeDetection();
+    });
   }
 
   /// Stop shake detection
   void stopShakeDetection() {
-    _shakeService?.stopListening();
-    state = state.copyWith(shakeDetectionActive: false);
-    Logger.info('📱 Shake-to-SOS deactivated');
+    _shakeGeneration++;
+    unawaited(_shakeSamples?.cancel());
+    _shakeSamples = null;
+    _shakeDetector.reset();
+    if (mounted && state.shakeDetectionActive) {
+      state = state.copyWith(shakeDetectionActive: false);
+    }
   }
 
-  /// Handle shake detection
-  void _onShakeDetected() {
-    Logger.info('🚨🚨🚨 SHAKE DETECTED! Triggering SOS...');
-    _triggerSosIfNotActive(SosTriggerSource.shake);
+  // ============ MULTI-TAP DETECTION ============
+
+  /// Register a screen tap - call this from UI
+  void registerTap({bool practiceOnly = false, Object? surface}) {
+    if (!state.isEnabled || practiceOnly != state.practiceActive) return;
+    final now = _tapClock.elapsed;
+    final firstTap = _firstTap;
+
+    // Reset if tap window expired
+    if (firstTap == null ||
+        now - firstTap > _tapWindow ||
+        !identical(surface, _tapSurface)) {
+      _tapResetTimer?.cancel();
+      _firstTap = now;
+      _tapSurface = surface;
+      _tapResetTimer = Timer(_tapWindow, resetTapCount);
+      state = state.copyWith(tapCount: 1);
+      Logger.debug('👆 Tap 1/$_tapsRequired');
+      return;
+    }
+
+    // Increment tap count
+    final newCount = state.tapCount + 1;
+    state = state.copyWith(tapCount: newCount);
+    Logger.info('👆 Tap $newCount/$_tapsRequired');
+
+    // Check if threshold reached
+    if (newCount >= _tapsRequired) {
+      Logger.info('🚨🚨🚨 MULTI-TAP TRIGGERED ($newCount taps)!');
+      resetTapCount();
+      _handleSignal(SosTriggerSource.tripleTap, countdown: true);
+    }
   }
+
+  /// Reset tap counter
+  void resetTapCount() {
+    _tapResetTimer?.cancel();
+    _tapResetTimer = null;
+    _firstTap = null;
+    _tapSurface = null;
+    if (state.tapCount != 0) state = state.copyWith(tapCount: 0);
+  }
+
+  bool isTapSurface(Object surface) => identical(surface, _tapSurface);
 
   // ============ COMMON TRIGGER LOGIC ============
 
-  /// Trigger SOS if not already active
-  void _triggerSosIfNotActive(SosTriggerSource source) {
+  void _handleSignal(SosTriggerSource source, {bool countdown = false}) {
+    if (!mounted) return;
+    if (state.practiceActive) {
+      state = state.copyWith(practiceSignal: source);
+      return;
+    }
+    final emergency = _ref.read(emergencyProvider.notifier);
+    if (countdown) {
+      emergency.startGestureCountdown(source);
+      return;
+    }
+    if (source == SosTriggerSource.hardware) {
+      unawaited(emergency.triggerFromHardwarePanic());
+      return;
+    }
     final emergencyState = _ref.read(emergencyProvider);
 
     if (emergencyState.isActive) {
@@ -218,33 +417,7 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
       return;
     }
 
-    // Trigger SOS based on source
-    switch (source) {
-      case SosTriggerSource.shake:
-        _ref.read(emergencyProvider.notifier).triggerFromShake();
-        break;
-      case SosTriggerSource.voiceCommand:
-        _ref.read(emergencyProvider.notifier).triggerEmergency(
-              source: SosTriggerSource.voiceCommand,
-            );
-        break;
-      case SosTriggerSource.fall:
-        unawaited(
-            _ref.read(emergencyProvider.notifier).triggerFromHardwarePanic());
-        break;
-      case SosTriggerSource.routeDeviation:
-        _ref.read(emergencyProvider.notifier).triggerEmergency(
-              source: SosTriggerSource.routeDeviation,
-            );
-        break;
-      case SosTriggerSource.multiTap:
-        _ref.read(emergencyProvider.notifier).triggerEmergency(
-              source: SosTriggerSource.multiTap,
-            );
-        break;
-      default:
-        _ref.read(emergencyProvider.notifier).triggerEmergency(source: source);
-    }
+    unawaited(emergency.triggerEmergency(source: source));
   }
 
   /// Enable/disable all triggers
@@ -257,14 +430,21 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
         startShakeDetection();
       }
     } else {
+      resetTapCount();
       stopShakeDetection();
+      setImpactDetection(false);
+      unawaited(setLoudSoundDetection(false));
     }
   }
 
   @override
   void dispose() {
-    _shakeService?.dispose();
-    _bridge?.dispose();
+    _tapResetTimer?.cancel();
+    unawaited(_impactSamples?.cancel());
+    _impactSamples = null;
+    unawaited(setLoudSoundDetection(false));
+    stopShakeDetection();
+    _bridge?.onHardwarePanic = null;
     super.dispose();
   }
 }
@@ -273,9 +453,4 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
 final sosTriggerProvider =
     StateNotifierProvider<SosTriggerNotifier, SosTriggerState>((ref) {
   return SosTriggerNotifier(ref);
-});
-
-/// Shake detection active provider
-final shakeDetectionActiveProvider = Provider<bool>((ref) {
-  return ref.watch(sosTriggerProvider).shakeDetectionActive;
 });

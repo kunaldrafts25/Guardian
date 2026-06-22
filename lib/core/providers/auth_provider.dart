@@ -1,72 +1,135 @@
+/*
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
+ *
+ * Authentication Provider
+ */
+
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:guardian/core/services/aws_auth_service.dart';
+import '../services/auth_service.dart';
 
-final authServiceProvider = Provider<AwsAuthService>((ref) {
-  return AwsAuthService.instance;
+/// Firebase Auth instance provider
+final firebaseAuthProvider = Provider<FirebaseAuth>((ref) {
+  return FirebaseAuth.instance;
 });
 
-final authStateProvider = StreamProvider<AwsAuthUser?>((ref) async* {
-  final service = ref.watch(authServiceProvider);
-  yield service.currentUser;
-  yield* service.authStateChanges;
+/// Auth service provider
+final authServiceProvider = Provider<AuthService>((ref) {
+  return AuthService(ref.watch(firebaseAuthProvider));
 });
 
-final currentUserProvider = Provider<AwsAuthUser?>((ref) {
+/// Current auth state stream
+final authStateProvider = StreamProvider<User?>((ref) {
+  return ref.watch(firebaseAuthProvider).authStateChanges();
+});
+
+/// Current user provider
+final currentUserProvider = Provider<User?>((ref) {
   return ref.watch(authStateProvider).valueOrNull;
 });
 
-final authStatusProvider = StreamProvider<AuthStatus>((ref) async* {
-  final service = ref.watch(authServiceProvider);
-  yield service.authStatus;
-  yield* service.authStatusChanges;
+/// Phone verification state
+enum PhoneVerificationState {
+  idle,
+  codeSent,
+  verifying,
+  verified,
+  error,
+}
+
+/// Phone verification notifier
+final phoneVerificationProvider = StateNotifierProvider<PhoneVerificationNotifier, PhoneVerificationState>((ref) {
+  return PhoneVerificationNotifier(ref.watch(authServiceProvider));
 });
 
-final signOutProvider = Provider<Future<void> Function()>((ref) {
-  return () => ref.read(authServiceProvider).signOut();
-});
-
-final authenticatedSessionsProvider =
-    FutureProvider.autoDispose<List<AuthenticatedSession>>((ref) {
-  return ref.watch(authServiceProvider).listSessions();
-});
-
-enum GoogleSignInState { idle, authenticating, success, error }
-
-final googleSignInStateProvider =
-    StateNotifierProvider<GoogleSignInNotifier, GoogleSignInState>((ref) {
-  return GoogleSignInNotifier(ref.watch(authServiceProvider));
-});
-
-class GoogleSignInNotifier extends StateNotifier<GoogleSignInState> {
-  final AwsAuthService _authService;
+class PhoneVerificationNotifier extends StateNotifier<PhoneVerificationState> {
+  final AuthService _authService;
+  String? _verificationId;
+  // ignore: unused_field
+  int? _resendToken;
   String? _errorMessage;
 
-  GoogleSignInNotifier(this._authService) : super(GoogleSignInState.idle);
+  PhoneVerificationNotifier(this._authService) : super(PhoneVerificationState.idle);
 
   String? get errorMessage => _errorMessage;
+  String? get verificationId => _verificationId;
 
-  Future<bool> signIn({String? mockIdToken}) async {
-    state = GoogleSignInState.authenticating;
+  /// Send OTP to phone number
+  Future<void> sendOtp(String phoneNumber) async {
+    state = PhoneVerificationState.verifying;
     _errorMessage = null;
+
     try {
-      final user = await _authService.signInWithGoogle(
-        mockIdToken: mockIdToken,
+      await _authService.sendOtp(
+        phoneNumber: phoneNumber,
+        onCodeSent: (verificationId, resendToken) {
+          _verificationId = verificationId;
+          _resendToken = resendToken;
+          state = PhoneVerificationState.codeSent;
+        },
+        onVerificationFailed: (exception) {
+          _errorMessage = exception.message ?? 'Verification failed';
+          state = PhoneVerificationState.error;
+        },
+        onVerificationCompleted: (credential) async {
+          // Auto-verification on Android
+          await _authService.signInWithCredential(credential);
+          state = PhoneVerificationState.verified;
+        },
+        onAutoRetrievalTimeout: (verificationId) {
+          _verificationId = verificationId;
+        },
       );
-      if (user == null) {
-        state = GoogleSignInState.idle;
-        return false;
-      }
-      state = GoogleSignInState.success;
+    } catch (e) {
+      _errorMessage = e.toString();
+      state = PhoneVerificationState.error;
+    }
+  }
+
+  /// Verify OTP
+  Future<bool> verifyOtp(String otp) async {
+    if (_verificationId == null) {
+      _errorMessage = 'Verification ID not found. Please request OTP again.';
+      state = PhoneVerificationState.error;
+      return false;
+    }
+
+    state = PhoneVerificationState.verifying;
+
+    try {
+      final credential = PhoneAuthProvider.credential(
+        verificationId: _verificationId!,
+        smsCode: otp,
+      );
+
+      await _authService.signInWithCredential(credential);
+      state = PhoneVerificationState.verified;
       return true;
     } catch (e) {
-      _errorMessage = e.toString().replaceFirst('Exception: ', '');
-      state = GoogleSignInState.error;
+      _errorMessage = 'Invalid OTP. Please try again.';
+      state = PhoneVerificationState.error;
       return false;
     }
   }
 
+  /// Resend OTP
+  Future<void> resendOtp(String phoneNumber) async {
+    await sendOtp(phoneNumber);
+  }
+
+  /// Reset state
   void reset() {
+    state = PhoneVerificationState.idle;
+    _verificationId = null;
+    _resendToken = null;
     _errorMessage = null;
-    state = GoogleSignInState.idle;
   }
 }
+
+/// Sign out provider
+final signOutProvider = Provider<Future<void> Function()>((ref) {
+  return () async {
+    await ref.read(authServiceProvider).signOut();
+  };
+});

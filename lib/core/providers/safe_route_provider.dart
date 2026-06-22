@@ -1,17 +1,17 @@
 /*
- * Guardian walking-route provider.
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
  *
- * Google Routes supplies ordinary walking geometry/distance/duration through
- * the authenticated Guardian backend. Guardian does not label provider routes
- * "safe"; safety state and route-deviation policy remain Guardian-owned.
+ * Safe Route Provider - Route navigation with Google Directions API
  */
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:guardian/core/services/aws_auth_service.dart';
-import 'package:guardian/core/services/safety_service_bridge.dart';
-import 'package:guardian/core/utils/logger.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:guardian/core/services/maps_service.dart';
 
+/// Route information
 class RouteInfo {
   final List<LatLng> polylinePoints;
   final String distance;
@@ -19,8 +19,7 @@ class RouteInfo {
   final String startAddress;
   final String endAddress;
   final List<String> steps;
-  final String provider;
-  final bool authoritativeGeometry;
+  final List<String> warnings;
 
   const RouteInfo({
     required this.polylinePoints,
@@ -29,11 +28,11 @@ class RouteInfo {
     required this.startAddress,
     required this.endAddress,
     this.steps = const [],
-    this.provider = 'google_routes',
-    this.authoritativeGeometry = true,
+    this.warnings = const [],
   });
 }
 
+/// Safe route state
 class SafeRouteState {
   final bool isLoading;
   final RouteInfo? currentRoute;
@@ -72,174 +71,135 @@ class SafeRouteState {
   bool get hasRoute => currentRoute != null;
 }
 
+/// Safe route notifier
 class SafeRouteNotifier extends StateNotifier<SafeRouteState> {
   SafeRouteNotifier() : super(const SafeRouteState());
 
+  int _request = 0;
+
   Future<void> fetchRoute({
-    required LatLng origin,
+    required Future<LatLng?> Function() findOrigin,
     required LatLng destination,
     String? destinationName,
   }) async {
-    state = state.copyWith(
+    final id = ++_request;
+    state = SafeRouteState(
       isLoading: true,
-      origin: origin,
       destination: destination,
       destinationName: destinationName,
-      errorMessage: null,
     );
-
     try {
-      final response = await AwsAuthService.instance.post(
-        '/maps/routes/walking',
-        {
-          'origin': {
-            'latitude': origin.latitude,
-            'longitude': origin.longitude,
-          },
-          'destination': {
-            'latitude': destination.latitude,
-            'longitude': destination.longitude,
-          },
-        },
-      );
-
-      final encoded = response['encoded_polyline']?.toString() ?? '';
-      final polylinePoints = _decodePolyline(encoded);
-      if (polylinePoints.length < 2) {
-        throw StateError('Route geometry is unavailable.');
-      }
-
-      final distanceMeters =
-          (response['distance_meters'] as num?)?.toDouble() ?? 0;
-      final durationSeconds =
-          _durationSeconds(response['duration']?.toString() ?? '');
-      final distanceText = distanceMeters < 1000
-          ? '${distanceMeters.round()} m'
-          : '${(distanceMeters / 1000).toStringAsFixed(1)} km';
-      final durationText = durationSeconds <= 0
-          ? 'Walking route'
-          : '${(durationSeconds / 60).ceil()} min walk';
-
-      final routeInfo = RouteInfo(
-        polylinePoints: polylinePoints,
-        distance: distanceText,
-        duration: durationText,
-        startAddress: 'Current Location',
-        endAddress: destinationName ?? 'Destination',
-        provider: response['provider']?.toString() ?? 'google_routes',
-        authoritativeGeometry:
-            response['geometry_type']?.toString() == 'authoritative_route',
-      );
-
-      state = state.copyWith(
-        isLoading: false,
-        currentRoute: routeInfo,
-        errorMessage: null,
-      );
-
-      if (routeInfo.authoritativeGeometry) {
-        await SafetyServiceBridge().setActiveRoute(
-          polylinePoints
-              .map(
-                (point) => {
-                  'latitude': point.latitude,
-                  'longitude': point.longitude,
-                },
-              )
-              .toList(),
+      final origin = await findOrigin();
+      if (!mounted || _request != id) return;
+      if (origin == null) {
+        state = state.copyWith(
+          isLoading: false,
+          errorMessage:
+              'Guardian could not find your starting location. Open Google Maps to choose one.',
         );
-      } else {
-        await SafetyServiceBridge().clearActiveRoute();
+        return;
       }
-      Logger.info('Google walking route loaded');
-    } catch (error) {
-      Logger.warning('Walking route provider unavailable: $error');
-
-      // A direct geodesic line is display-only degraded guidance. It is never
-      // armed in the native deviation detector because it is not routable road
-      // or pedestrian geometry.
-      final distanceMeters =
-          const Distance().as(LengthUnit.Meter, origin, destination);
-      final routeInfo = RouteInfo(
-        polylinePoints: [origin, destination],
-        distance: distanceMeters < 1000
-            ? '${distanceMeters.round()} m direct'
-            : '${(distanceMeters / 1000).toStringAsFixed(1)} km direct',
-        duration: 'Routing unavailable',
-        startAddress: 'Current Location',
-        endAddress: destinationName ?? 'Destination',
-        provider: 'degraded_direct_line',
-        authoritativeGeometry: false,
+      state = state.copyWith(origin: origin);
+      final data =
+          await MapsService.getDirections(origin, destination, mode: 'walking');
+      if (data == null) throw StateError('No walking route available');
+      final route = data['routes'][0];
+      final leg = route['legs'][0];
+      final info = RouteInfo(
+        polylinePoints:
+            MapsService.decodePolyline(route['overview_polyline']['points']),
+        distance: leg['distance']['text'],
+        duration: leg['duration']['text'],
+        startAddress: leg['start_address'],
+        endAddress: leg['end_address'],
+        steps: (leg['steps'] as List)
+            .map((step) => (step['html_instructions'] as String)
+                .replaceAll(RegExp(r'<[^>]*>'), ''))
+            .toList(),
+        warnings: (route['warnings'] as List? ?? const [])
+            .whereType<String>()
+            .toList(),
       );
-      state = state.copyWith(
-        isLoading: false,
-        currentRoute: routeInfo,
-        errorMessage:
-            'Walking directions are temporarily unavailable. The displayed line is not a navigable route.',
-      );
-      await SafetyServiceBridge().clearActiveRoute();
+      if (mounted && _request == id)
+        state = state.copyWith(currentRoute: info, isLoading: false);
+    } catch (e) {
+      if (mounted && _request == id) {
+        state = state.copyWith(
+            isLoading: false,
+            errorMessage:
+                'Route preview unavailable. Open Google Maps for directions.');
+      }
     }
   }
 
-  int _durationSeconds(String value) {
-    if (!value.endsWith('s')) return 0;
-    final raw = value.substring(0, value.length - 1);
-    return double.tryParse(raw)?.round() ?? 0;
-  }
-
-  List<LatLng> _decodePolyline(String encoded) {
-    if (encoded.isEmpty) return const [];
-    final points = <LatLng>[];
-    var index = 0;
-    var latitude = 0;
-    var longitude = 0;
-
-    while (index < encoded.length) {
-      int shift = 0;
-      int result = 0;
-      int byte;
-      do {
-        if (index >= encoded.length) {
-          throw const FormatException('Truncated encoded polyline');
-        }
-        byte = encoded.codeUnitAt(index++) - 63;
-        result |= (byte & 0x1f) << shift;
-        shift += 5;
-      } while (byte >= 0x20);
-      latitude += (result & 1) != 0 ? ~(result >> 1) : result >> 1;
-
-      shift = 0;
-      result = 0;
-      do {
-        if (index >= encoded.length) {
-          throw const FormatException('Truncated encoded polyline');
-        }
-        byte = encoded.codeUnitAt(index++) - 63;
-        result |= (byte & 0x1f) << shift;
-        shift += 5;
-      } while (byte >= 0x20);
-      longitude += (result & 1) != 0 ? ~(result >> 1) : result >> 1;
-
-      points.add(LatLng(latitude / 1e5, longitude / 1e5));
-    }
-    return points;
-  }
-
+  /// Clear current route
   void clearRoute() {
     state = const SafeRouteState();
-    SafetyServiceBridge().clearActiveRoute();
-    Logger.info('Walking route cleared');
-  }
-
-  void setDestination(LatLng destination, String name) {
-    state = state.copyWith(
-      destination: destination,
-      destinationName: name,
-    );
+    ++_request;
   }
 }
 
+/// Safe route provider
 final safeRouteProvider =
     StateNotifierProvider<SafeRouteNotifier, SafeRouteState>((ref) {
-  return SafeRouteNotifier();
+  final notifier = SafeRouteNotifier();
+  ref.listen(currentUserProvider.select((user) => user?.uid), (_, __) {
+    notifier.clearRoute();
+  });
+  return notifier;
+});
+
+/// Current route polyline provider (for map display)
+final routePolylinesProvider = Provider<Set<Polyline>>((ref) {
+  final routeState = ref.watch(safeRouteProvider);
+
+  if (!routeState.hasRoute) {
+    return {};
+  }
+
+  return {
+    Polyline(
+      polylineId: const PolylineId('safe_route'),
+      points: routeState.currentRoute!.polylinePoints,
+      color: const Color(0xFF4CAF50), // Green for safe route
+      width: 5,
+      patterns: [
+        PatternItem.dash(20),
+        PatternItem.gap(10),
+      ],
+    ),
+  };
+});
+
+/// Route markers provider (start and end)
+final routeMarkersProvider = Provider<Set<Marker>>((ref) {
+  final routeState = ref.watch(safeRouteProvider);
+
+  if (!routeState.hasRoute) {
+    return {};
+  }
+
+  final points = routeState.currentRoute!.polylinePoints;
+  if (points.isEmpty) return {};
+
+  return {
+    Marker(
+      markerId: const MarkerId('route_start'),
+      position: points.first,
+      icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+      infoWindow: InfoWindow(
+        title: 'Start',
+        snippet: routeState.currentRoute!.startAddress,
+      ),
+    ),
+    Marker(
+      markerId: const MarkerId('route_end'),
+      position: points.last,
+      icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+      infoWindow: InfoWindow(
+        title: routeState.destinationName ?? 'Destination',
+        snippet: routeState.currentRoute!.duration,
+      ),
+    ),
+  };
 });
