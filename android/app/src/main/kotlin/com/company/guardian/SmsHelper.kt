@@ -1,171 +1,107 @@
 package com.company.guardian
 
 import android.Manifest
+import android.app.Activity
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.telephony.SmsManager
 import android.os.Build
-import android.util.Log
+import android.os.Handler
+import android.os.Looper
+import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import androidx.core.content.ContextCompat
-import java.security.MessageDigest
+import java.util.UUID
 
-/**
- * Guardian — SmsHelper
- *
- * Sends emergency SMS automatically via Android SmsManager.
- * NO user interaction required — SMS is sent directly without opening
- * the SMS app. This is the critical fix for the core safety defect
- * where url_launcher required the user to manually tap "Send".
- *
- * Method channel: "com.guardian/sms"
- */
 object SmsHelper {
+    fun hasSmsPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) ==
+            PackageManager.PERMISSION_GRANTED
 
-    private const val TAG = "Guardian.SmsHelper"
+    @Suppress("DEPRECATION")
+    private fun smsManager(context: Context): SmsManager? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return SmsManager.getDefault()
+        val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
+        if (subscription == SubscriptionManager.INVALID_SUBSCRIPTION_ID) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(SmsManager::class.java)?.createForSubscriptionId(subscription)
+        } else {
+            SmsManager.getSmsManagerForSubscriptionId(subscription)
+        }
+    }
 
-    /**
-     * Send emergency SMS to a list of phone numbers.
-     * Returns a map of phone -> success boolean.
-     */
     fun sendEmergencySms(
         context: Context,
-        eventId: String,
-        phoneNumbers: List<String>,
-        message: String
-    ): Map<String, Boolean> {
-        if (!hasSmsPermission(context)) {
-            Log.e(TAG, "SEND_SMS permission not granted — cannot send emergency SMS")
-            return phoneNumbers.associateWith { false }
+        rawPhone: String,
+        message: String,
+        onComplete: (Boolean?) -> Unit
+    ) {
+        val phone = rawPhone.replace(Regex("[ .()\\u00A0\\u202F-]"), "")
+        if (!hasSmsPermission(context) || !phone.matches(Regex("\\+?[0-9]{3,15}")) || message.isBlank()) {
+            onComplete(false)
+            return
         }
 
-        val results = mutableMapOf<String, Boolean>()
-
-        val smsManager: SmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(SmsManager::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            SmsManager.getDefault()
+        val manager = runCatching { smsManager(context) }.getOrNull()
+        if (manager == null) {
+            onComplete(false)
+            return
         }
+        val parts = runCatching { manager.divideMessage(message) }.getOrNull()
+        if (parts.isNullOrEmpty()) {
+            onComplete(false)
+            return
+        }
+        val action = "${context.packageName}.SMS_SENT.${UUID.randomUUID()}"
+        val handler = Handler(Looper.getMainLooper())
+        val pendingIntents = ArrayList<PendingIntent>()
+        var sentParts = 0
+        var remaining = parts.size
+        var finished = false
+        var receiver: BroadcastReceiver? = null
+        fun finish(result: Boolean?) {
+            if (finished) return
+            finished = true
+            handler.removeCallbacksAndMessages(null)
+            receiver?.let { runCatching { context.unregisterReceiver(it) } }
+            pendingIntents.forEach { it.cancel() }
+            onComplete(result)
+        }
+        val timeout = Runnable { finish(null) }
 
-        for (rawPhone in phoneNumbers) {
-            val phone = sanitizePhone(rawPhone)
-            if (phone.isEmpty()) {
-                Log.w(TAG, "Skipping invalid phone number")
-                results[rawPhone] = false
-                continue
-            }
-
-            try {
-                // Split long messages into multiple SMS parts (160 char limit)
-                val parts = smsManager.divideMessage(message)
-
-                if (parts.size == 1) {
-                    // Short message — single SMS
-                    val sentIntent = buildSentIntent(
-                        context = context,
-                        eventId = eventId,
-                        phone = phone,
-                        partIndex = 0,
-                        totalParts = 1,
-                    )
-                    smsManager.sendTextMessage(phone, null, message, sentIntent, null)
-                } else {
-                    // Long message — multipart SMS
-                    val sentIntents = ArrayList(
-                        parts.indices.map { partIndex ->
-                            buildSentIntent(
-                                context = context,
-                                eventId = eventId,
-                                phone = phone,
-                                partIndex = partIndex,
-                                totalParts = parts.size,
-                            )
-                        },
-                    )
-                    smsManager.sendMultipartTextMessage(
-                        phone, null, ArrayList(parts), sentIntents, null
-                    )
+        val listener = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (resultCode == Activity.RESULT_OK) sentParts++
+                remaining--
+                if (remaining == 0) {
+                    finish(when (sentParts) {
+                        0 -> false
+                        parts.size -> true
+                        else -> null
+                    })
                 }
-
-                Log.i(TAG, "Emergency SMS dispatched to [REDACTED]")
-                results[rawPhone] = true
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send SMS: ${e.javaClass.simpleName}")
-                results[rawPhone] = false
             }
         }
-
-        return results
-    }
-
-    /**
-     * Build a PendingIntent for asynchronous device/radio send-result evidence.
-     * This is not handset/carrier delivery confirmation.
-     */
-    private fun buildSentIntent(
-        context: Context,
-        eventId: String,
-        phone: String,
-        partIndex: Int,
-        totalParts: Int,
-    ): PendingIntent {
-        val recipientToken = recipientToken(eventId, phone)
-        val intent = Intent(context, SmsSentReceiver::class.java).apply {
-            action = SmsSentReceiver.ACTION_SMS_SENT
-            // PendingIntent identity ignores extras. Give every event/recipient/
-            // part callback a unique data URI so requestCode hash collisions
-            // cannot cause one recipient's evidence to overwrite another's.
-            data = Uri.Builder()
-                .scheme("guardian-internal")
-                .authority("sms-sent")
-                .appendPath(eventId)
-                .appendPath(recipientToken)
-                .appendPath(partIndex.toString())
-                .build()
-            putExtra(SmsSentReceiver.EXTRA_EVENT_ID, eventId)
-            putExtra(SmsSentReceiver.EXTRA_RECIPIENT_TOKEN, recipientToken)
-            putExtra(SmsSentReceiver.EXTRA_PART_INDEX, partIndex)
-            putExtra(SmsSentReceiver.EXTRA_TOTAL_PARTS, totalParts)
+        try {
+            ContextCompat.registerReceiver(context, listener, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiver = listener
+            for (index in parts.indices) {
+                val intent = Intent(action).setPackage(context.packageName)
+                pendingIntents.add(PendingIntent.getBroadcast(
+                    context, index, intent, PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                ))
+            }
+            handler.postDelayed(timeout, 12_000)
+            if (parts.size == 1) {
+                manager.sendTextMessage(phone, null, parts[0], pendingIntents[0], null)
+            } else {
+                manager.sendMultipartTextMessage(phone, null, parts, pendingIntents, null)
+            }
+        } catch (error: Exception) {
+            finish(false)
         }
-        val requestCode = partIndex
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
-
-    /**
-     * Event-scoped recipient correlation token. SHA-256 avoids the collision
-     * risk of Kotlin's 32-bit String.hashCode without persisting phone numbers.
-     */
-    fun recipientToken(eventId: String, phone: String): String {
-        val normalized = sanitizePhone(phone)
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$eventId|$normalized".toByteArray(Charsets.UTF_8))
-        return digest.joinToString(separator = "") { byte -> "%02x".format(byte) }
-    }
-
-    /**
-     * Clean a phone number — keep only digits and leading +
-     */
-    private fun sanitizePhone(phone: String): String {
-        val clean = phone.trim()
-        return if (clean.startsWith("+")) {
-            "+" + clean.substring(1).replace(Regex("[^\\d]"), "")
-        } else {
-            clean.replace(Regex("[^\\d]"), "")
-        }
-    }
-
-    fun hasSmsPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context, Manifest.permission.SEND_SMS
-        ) == PackageManager.PERMISSION_GRANTED
     }
 }
