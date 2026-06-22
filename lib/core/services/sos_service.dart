@@ -9,17 +9,21 @@
  * - SMS alerts
  * - Push notifications
  * - Emergency state management
- * - Local emergency state management
+ * - Firebase alert storage
  */
 
 import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:guardian/core/services/nearby_help_service.dart';
+import 'package:guardian/core/services/nearby_help_request_cache.dart';
+import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:guardian/core/models/user_model.dart';
-import 'package:guardian/core/models/sms_delivery_state.dart';
-import 'package:guardian/core/utils/location_utils.dart';
 import 'package:guardian/core/utils/logger.dart';
+import 'package:guardian/core/utils/validation_utils.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 // Method channel to native SmsManager (automatic SMS — no user tap)
@@ -29,13 +33,12 @@ const MethodChannel _serviceChannel = MethodChannel('com.guardian/service');
 /// SOS trigger source
 enum SosTriggerSource {
   button, // Manual button press
-  hardwarePower, // Covert hardware-button panic gesture
   shake, // Shake detection
-  fall, // Fall / collapse detection
-  routeDeviation, // Route deviation trigger
-  multiTap, // Power button multi-tap
   widget, // Home screen widget
-  voiceCommand, // Voice command
+  hardware,
+  tripleTap,
+  loudSound,
+  impact,
   scheduled, // Check-in timer expired
 }
 
@@ -49,58 +52,50 @@ enum SosAlertStatus {
   failed, // Failed to send alerts
 }
 
-/// Individual contact alert dispatch evidence status
+/// Individual contact alert status
 class ContactAlertStatus {
   final EmergencyContact contact;
-  final bool smsAcceptedByDevice;
-  final SmsDeliveryState deliveryState;
-  final bool pushDispatched;
-  final DateTime? dispatchedAt;
+  final bool pending;
+  final bool smsSent;
+  final bool pushSent;
+  final DateTime? sentAt;
   final String? error;
 
   const ContactAlertStatus({
     required this.contact,
-    bool? smsAcceptedByDevice,
-    this.deliveryState = SmsDeliveryState.notAttempted,
-    bool? pushDispatched,
-    DateTime? dispatchedAt,
+    this.pending = false,
+    this.smsSent = false,
+    this.pushSent = false,
+    this.sentAt,
     this.error,
-    bool? smsSent,
-    bool? pushSent,
-    DateTime? sentAt,
-  })  : smsAcceptedByDevice = smsAcceptedByDevice ?? smsSent ?? false,
-        pushDispatched = pushDispatched ?? pushSent ?? false,
-        dispatchedAt = dispatchedAt ?? sentAt;
-
-  @Deprecated('Use smsAcceptedByDevice instead')
-  bool get smsSent => smsAcceptedByDevice;
-
-  @Deprecated('Use pushDispatched instead')
-  bool get pushSent => pushDispatched;
-
-  @Deprecated('Use dispatchedAt instead')
-  DateTime? get sentAt => dispatchedAt;
+  });
 
   ContactAlertStatus copyWith({
-    bool? smsAcceptedByDevice,
-    SmsDeliveryState? deliveryState,
-    bool? pushDispatched,
-    DateTime? dispatchedAt,
-    String? error,
     bool? smsSent,
     bool? pushSent,
     DateTime? sentAt,
+    String? error,
   }) {
     return ContactAlertStatus(
       contact: contact,
-      smsAcceptedByDevice:
-          smsAcceptedByDevice ?? smsSent ?? this.smsAcceptedByDevice,
-      deliveryState: deliveryState ?? this.deliveryState,
-      pushDispatched: pushDispatched ?? pushSent ?? this.pushDispatched,
-      dispatchedAt: dispatchedAt ?? sentAt ?? this.dispatchedAt,
+      pending: pending,
+      smsSent: smsSent ?? this.smsSent,
+      pushSent: pushSent ?? this.pushSent,
+      sentAt: sentAt ?? this.sentAt,
       error: error ?? this.error,
     );
   }
+}
+
+enum NearbyHelpStatus {
+  unavailable,
+  sending,
+  retrying,
+  rateLimited,
+  sent,
+  noHelpers,
+  failed,
+  expired
 }
 
 /// Active SOS alert data
@@ -114,6 +109,7 @@ class SosAlert {
   final Position? currentLocation;
   final List<ContactAlertStatus> contactStatuses;
   final String? customMessage;
+  final NearbyHelpStatus nearbyHelp;
 
   const SosAlert({
     required this.id,
@@ -125,13 +121,16 @@ class SosAlert {
     this.currentLocation,
     this.contactStatuses = const [],
     this.customMessage,
+    this.nearbyHelp = NearbyHelpStatus.unavailable,
   });
 
   SosAlert copyWith({
     SosAlertStatus? status,
     DateTime? resolvedAt,
+    Position? initialLocation,
     Position? currentLocation,
     List<ContactAlertStatus>? contactStatuses,
+    NearbyHelpStatus? nearbyHelp,
   }) {
     return SosAlert(
       id: id,
@@ -139,32 +138,28 @@ class SosAlert {
       status: status ?? this.status,
       startedAt: startedAt,
       resolvedAt: resolvedAt ?? this.resolvedAt,
-      initialLocation: initialLocation,
+      initialLocation: initialLocation ?? this.initialLocation,
       currentLocation: currentLocation ?? this.currentLocation,
       contactStatuses: contactStatuses ?? this.contactStatuses,
       customMessage: customMessage,
+      nearbyHelp: nearbyHelp ?? this.nearbyHelp,
     );
   }
 
   /// Get Google Maps link for current location
   String get locationLink {
-    final lat = currentLocation?.latitude ?? initialLocation?.latitude;
-    final lng = currentLocation?.longitude ?? initialLocation?.longitude;
-    if (lat == null || lng == null) return '';
-    return 'https://maps.google.com/?q=$lat,$lng';
+    final location = currentLocation ?? initialLocation;
+    if (location == null ||
+        !location.latitude.isFinite ||
+        !location.longitude.isFinite ||
+        location.latitude.abs() > 90 ||
+        location.longitude.abs() > 180) return '';
+    return 'https://maps.google.com/?q=${location.latitude},${location.longitude}';
   }
 
-  /// Count of contacts with device-accepted dispatches
-  int get contactsDispatchedCount => contactStatuses
-      .where((c) =>
-          c.deliveryState.isLocalOsAccepted ||
-          c.smsAcceptedByDevice ||
-          c.pushDispatched)
-      .length;
-
-  /// Count of successfully notified contacts (deprecated alias)
-  @Deprecated('Use contactsDispatchedCount instead')
-  int get notifiedCount => contactsDispatchedCount;
+  /// Count of successfully notified contacts
+  int get notifiedCount =>
+      contactStatuses.where((c) => c.smsSent || c.pushSent).length;
 }
 
 /// Callback types
@@ -180,8 +175,19 @@ class SosService {
 
   // Current active alert
   SosAlert? _activeAlert;
-  Future<SosAlert?>? _triggerInFlight;
+  int _triggerGeneration = 0;
+  String? _activeUserId;
+  String _activeUserName = 'Guardian';
+  bool _nearbyAttempted = false;
+  Timer? _nearbyRetryTimer;
+  Future<List<ContactAlertStatus>>? _pendingContactSends;
+  DateTime? _nearbyDispatchStartedAt;
   SosAlert? get activeAlert => _activeAlert;
+  static bool get supportsAutomaticSms =>
+      const bool.fromEnvironment('GUARDIAN_ANDROID_AUTOMATIC_SMS') &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android;
+
   bool get hasActiveAlert =>
       _activeAlert != null &&
       (_activeAlert!.status == SosAlertStatus.active ||
@@ -223,155 +229,302 @@ class SosService {
     }
   }
 
+  /// Trigger SOS alert
+  ///
+  /// [contacts] - List of emergency contacts to notify
+  /// [source] - What triggered the SOS
+  /// [customMessage] - Optional custom message
+  /// [userName] - Display name for SMS message
+  /// [userId] - Firebase Auth UID for Firestore storage
   Future<SosAlert?> triggerSos({
     required List<EmergencyContact> contacts,
     required SosTriggerSource source,
     String? customMessage,
     String? userName,
+    String? userId,
   }) async {
-    if (hasActiveAlert) {
+    if (_activeAlert != null) {
       Logger.warning('SOS already active, ignoring trigger');
-      return _activeAlert;
+      return hasActiveAlert && _activeUserId == userId ? _activeAlert : null;
     }
-    final inFlight = _triggerInFlight;
-    if (inFlight != null) {
-      Logger.warning('SOS trigger already in progress; joining it');
-      return inFlight;
-    }
-    final operation = _triggerSosInternal(
-      contacts: contacts,
-      source: source,
-      customMessage: customMessage,
-      userName: userName,
-    );
-    _triggerInFlight = operation;
-    try {
-      return await operation;
-    } finally {
-      if (identical(_triggerInFlight, operation)) _triggerInFlight = null;
-    }
-  }
 
-  Future<SosAlert?> _triggerSosInternal({
-    required List<EmergencyContact> contacts,
-    required SosTriggerSource source,
-    String? customMessage,
-    String? userName,
-  }) async {
+    final generation = ++_triggerGeneration;
     Logger.info('🚨 SOS TRIGGERED via ${source.name}');
+    final recipients = EmergencyContact.distinctSmsRecipients(contacts);
+    final automaticSms = supportsAutomaticSms;
+    final contactStatuses = recipients.map((contact) {
+      final valid =
+          ValidationUtils.normalizeSmsRecipient(contact.phone) != null;
+      return ContactAlertStatus(
+        contact: contact,
+        pending: automaticSms && valid,
+        error: valid ? null : 'Update this contact with a single phone number.',
+      );
+    }).toList();
+    final startedAt = DateTime.now();
+    final alertId = const Uuid().v4();
+    bool isCurrent() =>
+        generation == _triggerGeneration &&
+        _activeAlert?.id == alertId &&
+        hasActiveAlert &&
+        (userId == null || FirebaseAuth.instance.currentUser?.uid == userId);
 
-    // Get current location — try Geolocator first, fall back to native service cache
-    Position? position;
-    try {
-      position = await LocationUtils.getCurrentPosition();
-      if (position != null) {
-        Logger.info(
-            '📍 Location acquired (accuracy: ${position.accuracy.toStringAsFixed(0)}m)');
-      } else {
-        // Fallback: request last-known location from foreground service
-        Logger.warning('📍 Could not get fresh GPS — using cached location');
-        final cached =
-            await _serviceChannel.invokeMethod<Map>('getLastLocation');
-        if (cached != null) {
-          position = Position(
-            latitude: (cached['latitude'] as num).toDouble(),
-            longitude: (cached['longitude'] as num).toDouble(),
-            accuracy: (cached['accuracy'] as num).toDouble(),
-            altitude: 0,
-            heading: 0,
-            speed: 0,
-            speedAccuracy: 0,
-            altitudeAccuracy: 0,
-            headingAccuracy: 0,
-            timestamp: cached['time_ms'] != null
-                ? DateTime.fromMillisecondsSinceEpoch(
-                    (cached['time_ms'] as num).toInt(),
-                    isUtc: true,
-                  )
-                : DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-          );
-          Logger.info(
-              '📍 Using cached location (accuracy: ${position.accuracy.toStringAsFixed(0)}m)');
-        }
-      }
-    } catch (e) {
-      Logger.error('📍 Location error', e);
-    }
-
-    // Create alert
-    final alertId = DateTime.now().millisecondsSinceEpoch.toString();
+    _activeUserId = userId;
+    _activeUserName = userName ?? 'Guardian';
+    _nearbyRetryTimer?.cancel();
+    _nearbyAttempted = false;
+    _nearbyDispatchStartedAt = startedAt;
     _activeAlert = SosAlert(
       id: alertId,
       source: source,
       status: SosAlertStatus.sending,
-      startedAt: DateTime.now(),
-      initialLocation: position,
-      currentLocation: position,
+      startedAt: startedAt,
       customMessage: customMessage,
-      contactStatuses:
-          contacts.map((c) => ContactAlertStatus(contact: c)).toList(),
+      contactStatuses: contactStatuses,
+      nearbyHelp: userId == null
+          ? NearbyHelpStatus.unavailable
+          : NearbyHelpStatus.sending,
     );
-
     _notifyAlertListeners();
+    if (!isCurrent()) return null;
 
-    // Send alerts to all contacts
-    final updatedStatuses = <ContactAlertStatus>[];
-
-    for (final contactStatus in _activeAlert!.contactStatuses) {
-      final result = await _sendAlertToContact(
-        eventId: alertId,
-        contact: contactStatus.contact,
-        position: position,
-        userName: userName ?? 'Guardian',
-        customMessage: customMessage,
-      );
-      updatedStatuses.add(result);
+    Position? position;
+    Position? freshPosition;
+    Object? locationError;
+    try {
+      freshPosition = await NearbyHelpService.currentPosition(
+        requestPermission: source == SosTriggerSource.button ||
+            source == SosTriggerSource.tripleTap,
+      ).timeout(const Duration(seconds: 12));
+      position = freshPosition;
+    } catch (error) {
+      if (!isCurrent()) return null;
+      locationError = error;
+      Logger.warning('SOS location unavailable: $error');
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          final cached = await _serviceChannel
+              .invokeMethod<Map>('getLastLocation')
+              .timeout(const Duration(seconds: 2));
+          if (cached != null) {
+            final stamp = (cached['timestamp'] as num?)?.toInt() ?? 0;
+            if (stamp >
+                DateTime.now()
+                    .subtract(const Duration(minutes: 15))
+                    .millisecondsSinceEpoch) {
+              position = Position(
+                latitude: (cached['latitude'] as num).toDouble(),
+                longitude: (cached['longitude'] as num).toDouble(),
+                accuracy: (cached['accuracy'] as num).toDouble(),
+                altitude: 0,
+                heading: 0,
+                speed: 0,
+                speedAccuracy: 0,
+                altitudeAccuracy: 0,
+                headingAccuracy: 0,
+                timestamp: DateTime.fromMillisecondsSinceEpoch(stamp),
+              );
+            }
+          }
+        } catch (e) {
+          Logger.warning('No cached SOS location: $e');
+        }
+      }
     }
+
+    if (!isCurrent()) {
+      return null;
+    }
+    if (position != null &&
+        !_updateLocation(alertId, position, initial: true)) {
+      position = null;
+      freshPosition = null;
+      locationError = const FormatException('Invalid SOS location fix');
+    }
+    if (!isCurrent()) return null;
+
+    if (userId != null) {
+      if (freshPosition != null) {
+        unawaited(_requestNearbyHelp(_activeAlert!, freshPosition));
+      } else {
+        _handleNearbyFailure(_activeAlert!,
+            locationError ?? StateError('No SOS location available'));
+      }
+    }
+
+    if (!isCurrent()) return null;
+    final sends = Future.wait([
+      for (final (index, status) in contactStatuses.indexed)
+        if (status.pending)
+          () async {
+            final result = await _sendAlertToContact(
+              contact: status.contact,
+              position: position,
+              userName: userName ?? 'Guardian',
+              customMessage: customMessage,
+            );
+            if (isCurrent()) {
+              final statuses = [..._activeAlert!.contactStatuses];
+              statuses[index] = result;
+              _activeAlert = _activeAlert!.copyWith(contactStatuses: statuses);
+              _notifyAlertListeners();
+            }
+            return result;
+          }(),
+    ]);
+    _pendingContactSends = sends;
+    await sends;
+    if (!isCurrent()) {
+      return null;
+    }
+    _pendingContactSends = null;
 
     // Update alert with results
     _activeAlert = _activeAlert!.copyWith(
       status: SosAlertStatus.active,
-      contactStatuses: updatedStatuses,
     );
 
     _notifyAlertListeners();
+
+    // Save alert to Firebase (with real userId)
+    if (userId != null) {
+      unawaited(saveAlertToFirebase(_activeAlert!, userId: userId));
+    }
 
     // Start location tracking
     _startLocationTracking();
 
     Logger.info(
-        'SOS active. ${_activeAlert!.notifiedCount}/${contacts.length} SMS dispatches accepted by the device');
+        '✅ SOS Alert active. ${_activeAlert!.notifiedCount}/${recipients.length} contact sends confirmed');
 
     return _activeAlert;
   }
 
-  /// Restores durable incident state after process recreation without
-  /// dispatching messages a second time.
-  void restoreActiveAlert(SosAlert alert) {
-    if (alert.status != SosAlertStatus.active &&
-        alert.status != SosAlertStatus.sending) {
-      throw ArgumentError.value(alert.status, 'alert', 'Alert is not active');
-    }
-    if (hasActiveAlert && _activeAlert!.id != alert.id) {
-      Logger.warning('An active SOS is already loaded; restore ignored');
+  void _setNearbyStatus(String id, NearbyHelpStatus status) {
+    final alert = _activeAlert;
+    if (alert == null || alert.id != id || !hasActiveAlert) return;
+    _activeAlert = alert.copyWith(nearbyHelp: status);
+    _notifyAlertListeners();
+  }
+
+  bool _ownsActiveAlert(SosAlert alert) =>
+      hasActiveAlert &&
+      _activeAlert?.id == alert.id &&
+      _activeUserId != null &&
+      FirebaseAuth.instance.currentUser?.uid == _activeUserId;
+
+  Duration _timeToRetry(SosAlert alert) =>
+      (_nearbyDispatchStartedAt ?? alert.startedAt)
+          .add(NearbyHelpService.retryWindow)
+          .difference(DateTime.now());
+
+  Future<void> retryNearbyHelp({bool automatic = false}) async {
+    final alert = _activeAlert;
+    if (alert == null) return;
+    final status = alert.nearbyHelp;
+    if (status != NearbyHelpStatus.retrying &&
+        status != NearbyHelpStatus.rateLimited &&
+        (automatic ||
+            (status != NearbyHelpStatus.failed &&
+                status != NearbyHelpStatus.expired))) {
       return;
     }
-    _activeAlert = alert;
-    _notifyAlertListeners();
-    _startLocationTracking();
+    _nearbyRetryTimer?.cancel();
+    if (!_ownsActiveAlert(alert)) {
+      _setNearbyStatus(alert.id, NearbyHelpStatus.failed);
+      return;
+    }
+    if (_timeToRetry(alert) <= Duration.zero) {
+      if (automatic) {
+        _setNearbyStatus(alert.id, NearbyHelpStatus.expired);
+        return;
+      }
+      // An explicit retry may start a fresh dispatch window for this SOS.
+      // Reusing the ID preserves any prior acknowledgement or closure on the server.
+      _nearbyDispatchStartedAt = DateTime.now();
+    }
+
+    _setNearbyStatus(alert.id, NearbyHelpStatus.sending);
+    try {
+      // Retries get a new fix. The user may have moved while the network was down.
+      final position = await NearbyHelpService.currentPosition(
+        requestPermission: !automatic,
+      );
+      _updateLocation(alert.id, position);
+      await _requestNearbyHelp(alert, position);
+    } catch (error) {
+      _handleNearbyFailure(alert, error);
+    }
+  }
+
+  Future<void> _requestNearbyHelp(SosAlert alert, Position position) async {
+    if (!_ownsActiveAlert(alert)) {
+      _setNearbyStatus(alert.id, NearbyHelpStatus.failed);
+      return;
+    }
+    if (_timeToRetry(alert) <= Duration.zero) {
+      _setNearbyStatus(alert.id, NearbyHelpStatus.expired);
+      return;
+    }
+    _nearbyAttempted = true;
+    _setNearbyStatus(alert.id, NearbyHelpStatus.sending);
+    if (!_ownsActiveAlert(alert)) return;
+    try {
+      final owner = _activeUserId!;
+      final result = await NearbyHelpService.request(
+        alert.id,
+        position,
+        expectedOwner: owner,
+        startedAt: _nearbyDispatchStartedAt ?? alert.startedAt,
+      );
+      if (!_ownsActiveAlert(alert)) return;
+      final expiresAt = result['expiresAt'];
+      if (expiresAt is int) {
+        unawaited(NearbyHelpRequestCache.remember(owner, alert.id, expiresAt));
+      }
+      _setNearbyStatus(
+        alert.id,
+        result['invitedCount'] == 0
+            ? NearbyHelpStatus.noHelpers
+            : NearbyHelpStatus.sent,
+      );
+    } catch (error) {
+      _handleNearbyFailure(alert, error);
+    }
+  }
+
+  void _handleNearbyFailure(SosAlert alert, Object error) {
+    if (!_ownsActiveAlert(alert)) return;
+    Logger.warning('Nearby SOS request failed: $error');
+    if (!NearbyHelpService.isRetryable(error)) {
+      _setNearbyStatus(alert.id, NearbyHelpStatus.failed);
+      return;
+    }
+    final remaining = _timeToRetry(alert);
+    if (remaining <= Duration.zero) {
+      _setNearbyStatus(alert.id, NearbyHelpStatus.expired);
+      return;
+    }
+    _setNearbyStatus(
+        alert.id,
+        NearbyHelpService.isRequestRateLimit(error)
+            ? NearbyHelpStatus.rateLimited
+            : NearbyHelpStatus.retrying);
+    const interval = Duration(seconds: 15);
+    _nearbyRetryTimer?.cancel();
+    _nearbyRetryTimer = Timer(remaining < interval ? remaining : interval, () {
+      unawaited(retryNearbyHelp(automatic: true));
+    });
   }
 
   /// Send alert to a single contact
   Future<ContactAlertStatus> _sendAlertToContact({
-    required String eventId,
     required EmergencyContact contact,
     required Position? position,
     required String userName,
     String? customMessage,
   }) async {
-    SmsDispatchResult dispatchResult = const SmsDispatchResult(
-      state: SmsDeliveryState.notAttempted,
-    );
+    bool smsSent = false;
     String? error;
 
     try {
@@ -382,31 +535,23 @@ class SosService {
         customMessage: customMessage,
       );
 
-      // Send SMS automatically via native SmsManager — no user tap required
-      dispatchResult = await _sendSmsNative(
-        eventId: eventId,
-        phone: contact.phone,
-        message: message,
-      );
-
-      if (dispatchResult.state.isAcceptedForDispatch) {
-        Logger.info('📱 Emergency SMS dispatched to contact');
-      } else {
-        Logger.warning('📱 SMS failed for a contact');
-        error = 'Failed to send SMS';
+      final result = await sendContactMessage(contact.phone, message);
+      smsSent = result == true;
+      if (!smsSent) {
+        error = result == null
+            ? 'SMS unconfirmed. Check Messages before resending.'
+            : 'Automatic SMS was not sent.';
       }
     } catch (e) {
       Logger.error('📱 SMS error for a contact', e);
-      error = e.toString();
+      error = 'Automatic SMS was not sent.';
     }
 
     return ContactAlertStatus(
       contact: contact,
-      smsAcceptedByDevice: dispatchResult.state.isAcceptedForDispatch,
-      deliveryState: dispatchResult.state,
-      pushDispatched: false, // FCM requires backend
-      dispatchedAt:
-          dispatchResult.state.isAcceptedForDispatch ? DateTime.now() : null,
+      smsSent: smsSent,
+      pushSent: false, // FCM requires backend
+      sentAt: smsSent ? DateTime.now() : null,
       error: error,
     );
   }
@@ -428,7 +573,11 @@ class SosService {
 
     if (position != null) {
       buffer.writeln();
-      buffer.writeln('📍 Location:');
+      final cached =
+          DateTime.now().difference(position.timestamp).inMinutes >= 2;
+      buffer.writeln(cached
+          ? 'Last known location (${position.timestamp.toLocal()}):'
+          : 'Location:');
       buffer.writeln(
           'https://maps.google.com/?q=${position.latitude},${position.longitude}');
     } else {
@@ -442,86 +591,63 @@ class SosService {
     return buffer.toString();
   }
 
-  /// Send SMS automatically via Android SmsManager method channel.
-  /// No user interaction required — SMS is dispatched silently.
-  /// On iOS: falls back to url_launcher (iOS limitation, no SmsManager equivalent).
-  Future<SmsDispatchResult> _sendSmsNative({
-    String? eventId,
-    required String phone,
-    required String message,
-  }) async {
-    if (kIsWeb) {
-      Logger.debug('📱 [WEB] SMS not available on web');
-      return const SmsDispatchResult(
-        state: SmsDeliveryState.failed,
-        error: 'SMS not available on web',
-      );
-    }
-
+  /// On Android, await the platform's send result. Null means timeout or partial send.
+  Future<bool?> sendContactMessage(String phone, String message) async {
+    if (!supportsAutomaticSms) return false;
+    final recipient = ValidationUtils.normalizeSmsRecipient(phone);
+    if (recipient == null || message.trim().isEmpty) return false;
     try {
-      // Android: use SmsManager for automatic silent sending
-      final result = await _smsChannel.invokeMethod<Map>(
-        'sendEmergencySms',
-        {
-          'phones': [phone],
-          'message': message,
-          if (eventId != null && eventId.isNotEmpty) 'event_id': eventId,
-        },
-      );
-
-      if (result != null && result['allSuccess'] == true) {
-        final deliveryState =
-            SmsDeliveryState.fromString(result['deliveryState']?.toString());
-        Logger.info('📱 Emergency SMS submission accepted by Android');
-        return SmsDispatchResult(
-          state: deliveryState == SmsDeliveryState.unknown
-              ? SmsDeliveryState.osAccepted
-              : deliveryState,
-        );
-      } else {
-        // Fallback to url_launcher (iOS or SmsManager error)
-        return await _sendSmsUrlLauncher(phone: phone, message: message);
-      }
-    } on MissingPluginException {
-      // Running on iOS or test — fall back to url_launcher
-      return await _sendSmsUrlLauncher(phone: phone, message: message);
-    } catch (e) {
-      Logger.error('SMS native send error', e);
-      return await _sendSmsUrlLauncher(phone: phone, message: message);
+      return await _smsChannel.invokeMethod<bool>('sendEmergencySms', {
+        'phone': recipient,
+        'message': message,
+      }).timeout(const Duration(seconds: 14));
+    } on TimeoutException {
+      return null;
+    } catch (error) {
+      Logger.warning('SMS could not be sent: $error');
+      return false;
     }
   }
 
-  /// iOS / web fallback: open SMS app with pre-filled message.
-  /// This requires user to tap Send — unavoidable on iOS.
-  Future<SmsDispatchResult> _sendSmsUrlLauncher({
-    required String phone,
-    required String message,
-  }) async {
+  String? emergencyMessage() {
+    final alert = _activeAlert;
+    if (alert == null || !hasActiveAlert) return null;
+    return _buildSosMessage(
+      userName: _activeUserName,
+      position: alert.currentLocation,
+      customMessage: alert.customMessage,
+    );
+  }
+
+  Future<bool> openEmergencyMessage(EmergencyContact contact) async {
+    final message = emergencyMessage();
+    final number = ValidationUtils.normalizeSmsRecipient(contact.phone);
+    if (message == null || number == null || kIsWeb) return false;
     try {
-      final cleanPhone = phone.replaceAll(RegExp(r'[^\d+]'), '');
-      final smsUri = Uri(
-        scheme: 'sms',
-        path: cleanPhone,
-        queryParameters: {'body': message},
-      );
-      if (await canLaunchUrl(smsUri)) {
-        await launchUrl(smsUri);
-        return const SmsDispatchResult(
-          state: SmsDeliveryState.composerOpened,
-          note: 'SMS composer opened on device; user dispatch required',
-        );
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final opened = await _smsChannel.invokeMethod<bool>(
+          'composeEmergencySms',
+          {'phone': number, 'message': message},
+        ).timeout(const Duration(seconds: 3));
+        return opened == true;
       }
-      return const SmsDispatchResult(
-        state: SmsDeliveryState.failed,
-        error: 'Cannot launch SMS app',
-      );
-    } catch (e) {
-      Logger.error('SMS url_launcher fallback error', e);
-      return SmsDispatchResult(
-        state: SmsDeliveryState.failed,
-        error: e.toString(),
-      );
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        return await launchUrl(contactSmsUri(number, message)!);
+      }
+      return false;
+    } catch (_) {
+      return false;
     }
+  }
+
+  static Uri? contactSmsUri(String phone, String message) {
+    final recipient = ValidationUtils.normalizeSmsRecipient(phone);
+    return recipient == null
+        ? null
+        : Uri(
+            scheme: 'sms',
+            path: recipient,
+            query: 'body=${Uri.encodeComponent(message)}');
   }
 
   /// Start continuous location tracking during emergency
@@ -533,6 +659,10 @@ class SosService {
       return;
     }
 
+    final id = _activeAlert?.id;
+    if (id == null ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) return;
     _locationSubscription = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.high,
@@ -540,10 +670,7 @@ class SosService {
       ),
     ).listen(
       (position) {
-        if (_activeAlert != null) {
-          _activeAlert = _activeAlert!.copyWith(currentLocation: position);
-          _notifyAlertListeners();
-
+        if (_updateLocation(id, position)) {
           for (final callback in _locationListeners) {
             callback(position);
           }
@@ -560,6 +687,29 @@ class SosService {
     Logger.info('📍 Location tracking started');
   }
 
+  bool _updateLocation(String id, Position position, {bool initial = false}) {
+    final alert = _activeAlert;
+    if (alert == null ||
+        alert.id != id ||
+        !hasActiveAlert ||
+        !position.latitude.isFinite ||
+        !position.longitude.isFinite ||
+        position.latitude.abs() > 90 ||
+        position.longitude.abs() > 180 ||
+        !position.accuracy.isFinite ||
+        position.accuracy < 0 ||
+        position.timestamp
+            .isBefore(alert.currentLocation?.timestamp ?? position.timestamp)) {
+      return false;
+    }
+    _activeAlert = alert.copyWith(
+      initialLocation: initial ? position : null,
+      currentLocation: position,
+    );
+    _notifyAlertListeners();
+    return true;
+  }
+
   /// Stop location tracking
   void _stopLocationTracking() {
     _locationSubscription?.cancel();
@@ -567,106 +717,212 @@ class SosService {
     Logger.info('📍 Location tracking stopped');
   }
 
-  /// Cancel active SOS (before sending is complete)
-  Future<void> cancelSos() async {
-    if (_activeAlert == null) return;
-
-    Logger.info('🚫 SOS cancelled by user');
-
-    _activeAlert = _activeAlert!.copyWith(
-      status: SosAlertStatus.cancelled,
-      resolvedAt: DateTime.now(),
-    );
-
-    _notifyAlertListeners();
-    _stopLocationTracking();
-    _activeAlert = null;
-  }
-
   /// Mark as safe - resolve active emergency
-  Future<void> markAsSafe({String? userName}) async {
-    if (_activeAlert == null) return;
+  Future<void> markAsSafe({
+    required Future<void> Function(String owner, String id) closeNearby,
+    String? userName,
+  }) async {
+    final alert = _activeAlert;
+    if (alert == null || !hasActiveAlert) return;
 
     Logger.info('✅ User marked as safe');
 
-    // Get contacts that were notified
-    final notifiedContacts = _activeAlert!.contactStatuses
-        .where((c) => c.smsSent)
-        .map((c) => c.contact)
-        .toList();
-
-    _activeAlert = _activeAlert!.copyWith(
-      status: SosAlertStatus.resolved,
+    final pending = _pendingContactSends;
+    final attemptedNearby = _nearbyAttempted;
+    final owner = _activeUserId;
+    final name = userName ?? _activeUserName;
+    final stoppedBeforeDispatch = alert.status == SosAlertStatus.sending &&
+        pending == null &&
+        !attemptedNearby;
+    _nearbyRetryTimer?.cancel();
+    final stopped = alert.copyWith(
+      status: stoppedBeforeDispatch
+          ? SosAlertStatus.cancelled
+          : SosAlertStatus.resolved,
       resolvedAt: DateTime.now(),
     );
-
+    _activeAlert = stopped;
     _notifyAlertListeners();
     _stopLocationTracking();
 
-    // Send "I'm safe" notification to all contacts that were notified
-    for (final contact in notifiedContacts) {
-      await _sendSafetyConfirmation(
-        contact: contact,
-        userName: userName ?? 'Guardian',
-      );
+    if (attemptedNearby && owner != null) {
+      await closeNearby(owner, alert.id);
+    }
+    final results = pending != null ? await pending : alert.contactStatuses;
+    if (_activeAlert?.id != alert.id) return;
+    _activeAlert = null;
+    _pendingContactSends = null;
+
+    if (stoppedBeforeDispatch) return;
+    if (owner != null && FirebaseAuth.instance.currentUser?.uid == owner) {
+      if (alert.status == SosAlertStatus.sending) {
+        unawaited(saveAlertToFirebase(
+            stopped.copyWith(contactStatuses: results),
+            userId: owner));
+      } else {
+        unawaited(
+            updateAlertStatusInFirebase(alert.id, SosAlertStatus.resolved));
+      }
     }
 
-    Logger.info(
-        '✅ Safety confirmation sent to ${notifiedContacts.length} contacts');
-
-    _activeAlert = null;
+    unawaited(Future.wait([
+      for (final status in results.where((status) => status.smsSent))
+        _sendSafetyConfirmation(
+          contact: status.contact,
+          userName: name,
+          startedAt: alert.startedAt,
+        ),
+    ]));
   }
 
   /// Send safety confirmation SMS
   Future<void> _sendSafetyConfirmation({
     required EmergencyContact contact,
     required String userName,
+    required DateTime startedAt,
   }) async {
-    final message = '✅ SAFE NOW\n\n'
-        '$userName is now safe.\n\n'
-        'The emergency alert has been resolved.\n\n'
-        '- Guardian Safety App';
+    final utc = startedAt.toUtc().toIso8601String();
+    final message = '$userName marked the Guardian SOS that began at '
+        '${utc.substring(0, 16).replaceFirst("T", " ")} UTC as safe.';
 
     try {
-      await _sendSmsNative(
-        eventId: 'safe_${DateTime.now().microsecondsSinceEpoch}',
-        phone: contact.phone,
-        message: message,
-      );
-      Logger.info('✅ Safety confirmation SMS dispatched');
+      await sendContactMessage(contact.phone, message);
     } catch (e) {
       Logger.error('Failed to send safety SMS', e);
     }
   }
 
-  /// Share live location link
-  Future<void> shareLiveLocation() async {
-    if (_activeAlert?.locationLink.isEmpty ?? true) {
-      Logger.warning('No location to share');
-      return;
-    }
-
-    final Uri shareUri = Uri.parse(_activeAlert!.locationLink);
-    if (await canLaunchUrl(shareUri)) {
-      await launchUrl(shareUri, mode: LaunchMode.externalApplication);
+  Future<bool> refreshLocation() async {
+    final id = _activeAlert?.id;
+    if (id == null || !hasActiveAlert) return false;
+    try {
+      final position = await NearbyHelpService.currentPosition()
+          .timeout(const Duration(seconds: 12));
+      return _updateLocation(id, position);
+    } catch (error) {
+      Logger.warning('Could not refresh SOS location: $error');
+      return false;
     }
   }
 
   /// Call emergency services
-  Future<void> callEmergencyServices({String number = '112'}) async {
-    final Uri phoneUri = Uri(scheme: 'tel', path: number);
-    if (await canLaunchUrl(phoneUri)) {
-      await launchUrl(phoneUri);
-      Logger.info('📞 Calling emergency services: $number');
+  Future<bool> callEmergencyServices({required String number}) async {
+    final target = ValidationUtils.normalizeEmergencyNumber(number);
+    if (target == null) return false;
+    try {
+      return await launchUrl(Uri(scheme: 'tel', path: target),
+          webOnlyWindowName: '_self');
+    } catch (error) {
+      Logger.warning('Could not open the phone dialer: $error');
+      return false;
     }
+  }
+
+  // ============ FIREBASE STORAGE ============
+
+  /// Firestore collection reference
+  CollectionReference get _alertsCollection =>
+      FirebaseFirestore.instance.collection('sos_alerts');
+
+  /// Save alert to Firebase Firestore
+  Future<void> saveAlertToFirebase(SosAlert alert, {String? userId}) async {
+    try {
+      final alertData = {
+        'id': alert.id,
+        'userId':
+            userId ?? 'unknown', // Callers must pass real Firebase Auth UID
+        'source': alert.source.name,
+        'status': alert.status.name,
+        'startedAt': Timestamp.fromDate(alert.startedAt),
+        'resolvedAt': alert.resolvedAt != null
+            ? Timestamp.fromDate(alert.resolvedAt!)
+            : null,
+        'initialLocation': alert.initialLocation != null
+            ? GeoPoint(
+                alert.initialLocation!.latitude,
+                alert.initialLocation!.longitude,
+              )
+            : null,
+        'currentLocation': alert.currentLocation != null
+            ? GeoPoint(
+                alert.currentLocation!.latitude,
+                alert.currentLocation!.longitude,
+              )
+            : null,
+        'customMessage': alert.customMessage,
+        'notifiedContacts': alert.contactStatuses
+            .where((c) => c.smsSent)
+            .map((c) => {
+                  'name': c.contact.name,
+                  'phone': c.contact.phone,
+                  'sentAt':
+                      c.sentAt != null ? Timestamp.fromDate(c.sentAt!) : null,
+                })
+            .toList(),
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+
+      await _alertsCollection.doc(alert.id).set(alertData);
+      Logger.info('☁️ Alert saved to Firebase: ${alert.id}');
+    } catch (e) {
+      Logger.error('☁️ Failed to save alert to Firebase', e);
+    }
+  }
+
+  /// Update alert status in Firebase
+  Future<void> updateAlertStatusInFirebase(
+      String alertId, SosAlertStatus status) async {
+    try {
+      await _alertsCollection.doc(alertId).update({
+        'status': status.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (status == SosAlertStatus.resolved)
+          'resolvedAt': FieldValue.serverTimestamp(),
+      });
+      Logger.info('☁️ Alert status updated in Firebase: $status');
+    } catch (e) {
+      Logger.error('☁️ Failed to update alert in Firebase', e);
+    }
+  }
+
+  /// Get user's alert history from Firebase
+  Future<List<Map<String, dynamic>>> getAlertHistory(String userId,
+      {int limit = 10}) async {
+    try {
+      final snapshot = await _alertsCollection
+          .where('userId', isEqualTo: userId)
+          .orderBy('startedAt', descending: true)
+          .limit(limit)
+          .get();
+
+      return snapshot.docs
+          .map((doc) => doc.data() as Map<String, dynamic>)
+          .toList();
+    } catch (e) {
+      Logger.error('☁️ Failed to get alert history', e);
+      return [];
+    }
+  }
+
+  /// Drop local SOS state when authentication changes.
+  void clearSession() {
+    _triggerGeneration++;
+    _nearbyRetryTimer?.cancel();
+    _nearbyRetryTimer = null;
+    _stopLocationTracking();
+    _activeAlert = null;
+    _pendingContactSends = null;
+    _activeUserId = null;
+    _activeUserName = 'Guardian';
+    _nearbyAttempted = false;
+    _nearbyDispatchStartedAt = null;
   }
 
   /// Dispose resources
   void dispose() {
-    _stopLocationTracking();
+    clearSession();
     _alertListeners.clear();
     _locationListeners.clear();
-    _activeAlert = null;
     _instance = null;
   }
 }

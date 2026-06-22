@@ -5,6 +5,7 @@
  */
 
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:geolocator/geolocator.dart';
 import 'package:guardian/core/utils/logger.dart';
 
@@ -24,7 +25,8 @@ class LocationService {
       }
 
       // Check if we have permission
-      final permissionGranted = await requestLocationPermission();
+      // A user-initiated web fix handles the browser permission prompt itself.
+      final permissionGranted = kIsWeb || await requestLocationPermission();
       if (!permissionGranted) {
         Logger.warning('Location permission denied');
         return null;
@@ -32,8 +34,10 @@ class LocationService {
 
       // Get the current position
       return await Geolocator.getCurrentPosition(
-        locationSettings:
-            const LocationSettings(accuracy: LocationAccuracy.high),
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 12),
+        ),
       );
     } catch (e) {
       Logger.error('Error getting current location', e);

@@ -1,7 +1,7 @@
 /*
  * Guardian 2.0 - Women's Safety App
  * © 2025 All Rights Reserved - Kunal Singh
- * 
+ *
  * SOS Sound Service - Play alarm sounds during SOS
  */
 

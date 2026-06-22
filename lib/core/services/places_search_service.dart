@@ -1,42 +1,43 @@
 /*
- * Guardian - Authenticated Google Places search.
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
  *
- * Places requests go through the Guardian API so the server-only Google Maps
- * Platform key is never embedded in the mobile client.
+ * Places Search Service - Google Places API integration
  */
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:guardian/core/services/aws_auth_service.dart';
-import 'package:guardian/core/utils/logger.dart';
-import 'package:latlong2/latlong.dart';
-import 'package:uuid/uuid.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:guardian/core/services/maps_service.dart';
 
+/// A place prediction from Places API autocomplete
 class PlacePrediction {
   final String placeId;
   final String description;
   final String mainText;
   final String? secondaryText;
-  final int? distanceMeters;
 
   const PlacePrediction({
     required this.placeId,
     required this.description,
     required this.mainText,
     this.secondaryText,
-    this.distanceMeters,
   });
 
-  factory PlacePrediction.fromGuardianJson(Map<String, dynamic> json) {
+  factory PlacePrediction.fromJson(Map<String, dynamic> json) {
+    final structuredFormatting =
+        json['structured_formatting'] as Map<String, dynamic>?;
     return PlacePrediction(
-      placeId: json['place_id']?.toString() ?? '',
-      description: json['description']?.toString() ?? '',
-      mainText: json['main_text']?.toString() ?? 'Place',
-      secondaryText: json['secondary_text']?.toString(),
-      distanceMeters: (json['distance_meters'] as num?)?.round(),
+      placeId: json['place_id'] as String,
+      description: json['description'] as String,
+      mainText: structuredFormatting?['main_text'] as String? ??
+          json['description'] as String,
+      secondaryText: structuredFormatting?['secondary_text'] as String?,
     );
   }
 }
 
+/// Place details with coordinates
 class PlaceDetails {
   final String placeId;
   final String name;
@@ -49,20 +50,9 @@ class PlaceDetails {
     required this.address,
     required this.location,
   });
-
-  factory PlaceDetails.fromGuardianJson(Map<String, dynamic> json) {
-    return PlaceDetails(
-      placeId: json['place_id']?.toString() ?? '',
-      name: json['name']?.toString() ?? 'Place',
-      address: json['address']?.toString() ?? '',
-      location: LatLng(
-        (json['latitude'] as num).toDouble(),
-        (json['longitude'] as num).toDouble(),
-      ),
-    );
-  }
 }
 
+/// Places search state
 class PlacesSearchState {
   final bool isSearching;
   final List<PlacePrediction> predictions;
@@ -95,97 +85,77 @@ class PlacesSearchState {
   }
 }
 
+/// Places search notifier
 class PlacesSearchNotifier extends StateNotifier<PlacesSearchState> {
   PlacesSearchNotifier() : super(const PlacesSearchState());
 
-  String _sessionToken = const Uuid().v4();
+  int _searchRevision = 0;
 
   Future<void> searchPlaces(String query, {LatLng? location}) async {
-    final trimmed = query.trim();
-    if (trimmed.length < 2) {
-      state = state.copyWith(predictions: [], isSearching: false);
-      return;
-    }
-
-    state = state.copyWith(isSearching: true, errorMessage: null);
+    final revision = ++_searchRevision;
+    state = PlacesSearchState(isSearching: query.trim().isNotEmpty);
+    if (!state.isSearching) return;
     try {
-      final response = await AwsAuthService.instance.post(
-        '/maps/places/autocomplete',
-        {
-          'query': trimmed,
-          'region_code': 'IN',
-          'session_token': _sessionToken,
-          if (location != null) 'latitude': location.latitude,
-          if (location != null) 'longitude': location.longitude,
-          if (location != null) 'radius_meters': 30000,
-        },
+      final data = await MapsService.requestGoogleMaps('autocomplete', {
+        'input': query.trim(),
+        if (location != null)
+          'location': '${location.latitude},${location.longitude}',
+      });
+      if (!mounted || revision != _searchRevision) return;
+      final predictions = data['predictions'] as List? ?? [];
+      state = PlacesSearchState(
+        predictions:
+            predictions.map((item) => PlacePrediction.fromJson(item)).toList(),
       );
-      final raw = response['predictions'];
-      final predictions = raw is List
-          ? raw
-              .whereType<Map>()
-              .map(
-                (entry) => PlacePrediction.fromGuardianJson(
-                  Map<String, dynamic>.from(entry),
-                ),
-              )
-              .where((entry) => entry.placeId.isNotEmpty)
-              .toList()
-          : <PlacePrediction>[];
-      state = state.copyWith(
-        predictions: predictions,
-        isSearching: false,
-        errorMessage: null,
-      );
-    } catch (error) {
-      Logger.warning('Google Places search unavailable: $error');
-      state = state.copyWith(
-        isSearching: false,
-        predictions: const [],
-        errorMessage: 'Place search is temporarily unavailable.',
-      );
+    } catch (e) {
+      if (mounted && revision == _searchRevision) {
+        state = const PlacesSearchState(
+            errorMessage: 'Place search is unavailable. Try again.');
+      }
     }
   }
 
-  Future<PlaceDetails?> getPlaceDetails(
-    String placeId, {
-    PlacePrediction? prediction,
-  }) async {
+  Future<PlaceDetails?> getPlaceDetails(String placeId) async {
+    final revision = ++_searchRevision;
     state = state.copyWith(isLoadingDetails: true, errorMessage: null);
     try {
-      final response = await AwsAuthService.instance.post(
-        '/maps/places/details',
-        {
-          'place_id': placeId,
-          'session_token': _sessionToken,
-        },
+      final data = await MapsService.requestGoogleMaps(
+          'placeDetails', {'placeId': placeId});
+      if (!mounted || revision != _searchRevision) return null;
+      final result = data['result'];
+      final location = result['geometry']['location'];
+      final details = PlaceDetails(
+        placeId: placeId,
+        name: result['name'] ?? '',
+        address: result['formatted_address'] ?? '',
+        location: LatLng((location['lat'] as num).toDouble(),
+            (location['lng'] as num).toDouble()),
       );
-      final details = PlaceDetails.fromGuardianJson(response);
-      state = state.copyWith(
-        selectedPlace: details,
-        isLoadingDetails: false,
-        errorMessage: null,
-      );
-      // A details request completes one autocomplete billing/search session.
-      _sessionToken = const Uuid().v4();
+      state = state.copyWith(selectedPlace: details, isLoadingDetails: false);
       return details;
-    } catch (error) {
-      Logger.warning('Google Place Details unavailable: $error');
-      state = state.copyWith(
-        isLoadingDetails: false,
-        errorMessage: 'Place details are temporarily unavailable.',
-      );
+    } catch (e) {
+      if (mounted && revision == _searchRevision) {
+        state = state.copyWith(
+            isLoadingDetails: false,
+            errorMessage: 'Could not load this place.');
+      }
       return null;
     }
   }
 
   void clearSearch() {
-    _sessionToken = const Uuid().v4();
+    ++_searchRevision;
     state = const PlacesSearchState();
   }
 }
 
+/// Places search provider
 final placesSearchProvider =
-    StateNotifierProvider<PlacesSearchNotifier, PlacesSearchState>((ref) {
-  return PlacesSearchNotifier();
+    StateNotifierProvider.autoDispose<PlacesSearchNotifier, PlacesSearchState>(
+        (ref) {
+  final notifier = PlacesSearchNotifier();
+  ref.listen(currentUserProvider.select((user) => user?.uid), (_, __) {
+    notifier.clearSearch();
+  });
+  return notifier;
 });
