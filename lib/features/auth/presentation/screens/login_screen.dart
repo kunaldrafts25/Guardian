@@ -1,262 +1,358 @@
+/*
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
+ *
+ * Login Screen - Email/Password and Google Sign-in
+ */
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
-import 'package:guardian/app/routes.dart';
 import 'package:guardian/app/theme/app_theme.dart';
-import 'package:guardian/core/providers/auth_provider.dart';
+import 'package:guardian/app/routes.dart';
+import 'package:guardian/core/widgets/privacy_policy_link.dart';
+import 'package:guardian/features/auth/data/auth_repository.dart';
 
-class LoginScreen extends ConsumerWidget {
+class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
-  Future<void> _handleGoogleSignIn(
-    BuildContext context,
-    WidgetRef ref,
-  ) async {
-    final success = await ref.read(googleSignInStateProvider.notifier).signIn();
-    if (!context.mounted) return;
-    if (success) {
-      context.go(Routes.dashboard);
+  @override
+  ConsumerState<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends ConsumerState<LoginScreen> {
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
+  final _authRepository = AuthRepository();
+  bool _isLoading = false;
+  bool _obscurePassword = true;
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  /// Login with email and password
+  Future<void> _login() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      final user = await _authRepository.signInWithEmailAndPassword(
+        email: _emailController.text.trim(),
+        password: _passwordController.text,
+      );
+
+      if (user != null && mounted) {
+        context.go(Routes.afterSignIn(GoRouterState.of(context).uri));
+      }
+    } catch (e) {
+      if (mounted) {
+        String errorMessage = e.toString();
+        if (errorMessage.contains('Exception: ')) {
+          errorMessage = errorMessage.replaceAll('Exception: ', '');
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(errorMessage),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  /// Navigate to signup screen
+  void _goToSignup() {
+    context.push(Uri(
+      path: Routes.signup,
+      queryParameters: GoRouterState.of(context).uri.queryParameters,
+    ).toString());
+  }
+
+  Future<void> _resetPassword() async {
+    if (_isLoading) return;
+    final email = _emailController.text.trim();
+    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+      _showMessage('Enter your email address above to reset your password.');
       return;
     }
-    final error = ref.read(googleSignInStateProvider.notifier).errorMessage;
-    if (error != null && error.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error), backgroundColor: AppColors.error),
-      );
+    setState(() => _isLoading = true);
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      _showMessage(
+          'If there is an account for that address, check your email for a reset link.');
+    } on FirebaseAuthException catch (error) {
+      _showMessage(error.code == 'user-not-found'
+          ? 'If there is an account for that address, check your email for a reset link.'
+          : 'Could not request a reset. Check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _signInWithApple() async {
+    if (_isLoading) return;
+    setState(() => _isLoading = true);
+    try {
+      await FirebaseAuth.instance.signInWithProvider(AppleAuthProvider());
+      if (mounted)
+        context.go(Routes.afterSignIn(GoRouterState.of(context).uri));
+    } on FirebaseAuthException catch (error) {
+      if (error.code == 'account-exists-with-different-credential') {
+        _showMessage(
+            'Sign in with the method you previously used for this email.');
+      } else if (!['canceled', 'web-context-canceled'].contains(error.code)) {
+        _showMessage('Apple sign-in could not finish. Try again or use email.');
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  /// Google sign-in
+  Future<void> _signInWithGoogle() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final user = await _authRepository.signInWithGoogle();
+
+      if (user != null && mounted) {
+        context.go(Routes.afterSignIn(GoRouterState.of(context).uri));
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Google Sign-In was cancelled'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        String errorMessage = e.toString();
+        if (errorMessage.contains('Exception: ')) {
+          errorMessage = errorMessage.replaceAll('Exception: ', '');
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Google Sign-In failed: $errorMessage'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final googleState = ref.watch(googleSignInStateProvider);
-    final isGoogleLoading = googleState == GoogleSignInState.authenticating;
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
+  Widget build(BuildContext context) {
+    final isIos = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    const iosSocialSignIn = bool.fromEnvironment('GUARDIAN_IOS_SOCIAL_SIGN_IN');
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 76,
-                    height: 76,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? AppColors.brandContainerDark.withValues(alpha: 0.5)
-                          : AppColors.brandContainer.withValues(alpha: 0.4),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: isDark ? AppColors.borderDark : AppColors.border,
-                        width: 1.2,
-                      ),
-                    ),
-                    child: SvgPicture.asset(
-                      isDark
-                          ? 'assets/icons/guardian_symbol_dark.svg'
-                          : 'assets/icons/guardian_symbol.svg',
-                      fit: BoxFit.contain,
-                    ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24.0),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: MediaQuery.of(context).size.height -
+                  MediaQuery.of(context).padding.top -
+                  MediaQuery.of(context).padding.bottom -
+                  48,
+            ),
+            child: Form(
+              key: _formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(height: 40),
+
+                  // Logo and Title
+                  Icon(
+                    Icons.shield,
+                    size: 80,
+                    color: AppColors.primary,
                   ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  'Welcome to Guardian',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: theme.colorScheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Sign in securely with your Google account.',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 36),
-                SizedBox(
-                  height: 52,
-                  child: OutlinedButton(
-                    onPressed: isGoogleLoading
-                        ? null
-                        : () => _handleGoogleSignIn(context, ref),
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor:
-                          isDark ? const Color(0xFF18201C) : Colors.white,
-                      side: const BorderSide(
-                        color: AppColors.border,
-                        width: 1.5,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    ),
-                    child: isGoogleLoading
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.2,
-                              color: AppColors.brand,
-                            ),
-                          )
-                        : Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _GoogleIcon(isDark: isDark),
-                              const SizedBox(width: 12),
-                              Text(
-                                'Continue with Google',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: theme.colorScheme.onSurface,
-                                  letterSpacing: 0.2,
-                                ),
-                              ),
-                            ],
-                          ),
-                  ),
-                ),
-                const SizedBox(height: 32),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF18201C)
-                        : const Color(0xFFEEF1EC),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: AppColors.border.withValues(alpha: 0.6),
-                      width: 1,
-                    ),
-                  ),
-                  child: const Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size: 18,
-                        color: AppColors.textSecondary,
-                      ),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Phone OTP sign-in is not used. Emergency contact phone numbers are separate from account authentication.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.4,
-                            color: AppColors.textSecondary,
-                          ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Welcome to Guardian',
+                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
                         ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Your safety, our priority',
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: Colors.grey,
+                        ),
+                    textAlign: TextAlign.center,
+                  ),
+
+                  const SizedBox(height: 48),
+
+                  // Email Input
+                  Text(
+                    'Login to your account',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      hintText: 'Email address',
+                      prefixIcon: Icon(Icons.email_outlined),
+                    ),
+                    validator: (value) {
+                      if (value == null || value.isEmpty) {
+                        return 'Please enter your email';
+                      }
+                      if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$')
+                          .hasMatch(value)) {
+                        return 'Please enter a valid email';
+                      }
+                      return null;
+                    },
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // Password Input
+                  TextFormField(
+                    controller: _passwordController,
+                    obscureText: _obscurePassword,
+                    decoration: InputDecoration(
+                      hintText: 'Password',
+                      prefixIcon: const Icon(Icons.lock_outlined),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility
+                              : Icons.visibility_off,
+                        ),
+                        onPressed: () {
+                          setState(() => _obscurePassword = !_obscurePassword);
+                        },
                       ),
+                    ),
+                    validator: (value) {
+                      if (value == null || value.isEmpty) {
+                        return 'Please enter your password';
+                      }
+                      if (value.length < 6) {
+                        return 'Password must be at least 6 characters';
+                      }
+                      return null;
+                    },
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // Login Button
+                  ElevatedButton(
+                    onPressed: _isLoading ? null : _login,
+                    child: _isLoading
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Login'),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  TextButton(
+                    onPressed: _isLoading ? null : _resetPassword,
+                    child: const Text('Forgot password?'),
+                  ),
+                  TextButton(
+                    onPressed: _isLoading ? null : _goToSignup,
+                    child: const Text('Sign Up'),
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // Divider
+                  Row(
+                    children: [
+                      const Expanded(child: Divider()),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text('or', style: TextStyle(color: Colors.grey)),
+                      ),
+                      const Expanded(child: Divider()),
                     ],
                   ),
-                ),
-              ],
+
+                  const SizedBox(height: 24),
+
+                  ElevatedButton.icon(
+                    onPressed: () => context.go(Routes.emergency),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.indigo.shade600,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.emergency),
+                    label: const Text(
+                      'Open emergency tools',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // Google Sign In
+                  if (!isIos || iosSocialSignIn)
+                    OutlinedButton.icon(
+                      onPressed: _isLoading ? null : _signInWithGoogle,
+                      icon: const Icon(Icons.g_mobiledata, size: 24),
+                      label: const Text('Continue with Google'),
+                    ),
+                  if (isIos && iosSocialSignIn)
+                    OutlinedButton.icon(
+                      onPressed: _isLoading ? null : _signInWithApple,
+                      icon: const Icon(Icons.apple),
+                      label: const Text('Continue with Apple'),
+                    ),
+
+                  const SizedBox(height: 24),
+
+                  const PrivacyPolicyLink(),
+
+                  const SizedBox(height: 40),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
-}
-
-class _GoogleIcon extends StatelessWidget {
-  final bool isDark;
-  const _GoogleIcon({required this.isDark});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 20,
-      height: 20,
-      child: CustomPaint(painter: _GoogleIconPainter()),
-    );
-  }
-}
-
-class _GoogleIconPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double h = size.height;
-    final center = Offset(w / 2, h / 2);
-    final radius = w / 2;
-
-    final redPaint = Paint()..color = const Color(0xFFEA4335);
-    final bluePaint = Paint()..color = const Color(0xFF4285F4);
-    final yellowPaint = Paint()..color = const Color(0xFFFBBC05);
-    final greenPaint = Paint()..color = const Color(0xFF34A853);
-
-    canvas.drawPath(
-      Path()
-        ..moveTo(center.dx, center.dy)
-        ..lineTo(w, center.dy)
-        ..arcTo(
-          Rect.fromCircle(center: center, radius: radius),
-          0,
-          -0.85,
-          false,
-        )
-        ..close(),
-      bluePaint,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(center.dx, center.dy)
-        ..arcTo(
-          Rect.fromCircle(center: center, radius: radius),
-          -0.85,
-          -1.8,
-          false,
-        )
-        ..close(),
-      redPaint,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(center.dx, center.dy)
-        ..arcTo(
-          Rect.fromCircle(center: center, radius: radius),
-          -2.65,
-          -1.3,
-          false,
-        )
-        ..close(),
-      yellowPaint,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(center.dx, center.dy)
-        ..arcTo(
-          Rect.fromCircle(center: center, radius: radius),
-          -3.95,
-          -1.5,
-          false,
-        )
-        ..close(),
-      greenPaint,
-    );
-
-    canvas.drawCircle(center, radius * 0.58, Paint()..color = Colors.white);
-    canvas.drawRect(
-      Rect.fromLTRB(w * 0.45, h * 0.38, w * 0.95, h * 0.62),
-      bluePaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

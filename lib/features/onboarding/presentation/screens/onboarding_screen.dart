@@ -1,14 +1,15 @@
 /*
- * Guardian - Mobile Safety App
- * Onboarding Screen - Truthful Safety Capabilities & Boundaries
+ * Guardian 2.0 - Women's Safety App
+ * © 2025 All Rights Reserved - Kunal Singh
+ *
+ * Onboarding Screen
  */
 
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
-import 'package:guardian/app/routes.dart';
-import 'package:guardian/app/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../../app/routes.dart';
+import '../../../../app/theme/app_theme.dart';
 
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
@@ -23,45 +24,24 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   final List<OnboardingPage> _pages = [
     OnboardingPage(
-      title: 'Welcome to Guardian',
+      title: 'Stay Safe',
       description:
-          'A reliable personal safety companion built for durable SOS alerts, trusted contact escalation, and verified evidence capture.',
-      svgAsset: 'assets/icons/guardian_symbol.svg',
-      color: AppColors.brand,
+          'Open the emergency dialer or start an SOS. Guardian shows which contact messages your phone can confirm.',
+      icon: Icons.shield,
+      color: AppColors.primary,
     ),
     OnboardingPage(
-      title: 'Durable SOS & Telemetry',
+      title: 'Community Protection',
       description:
-          'When activated, Guardian captures high-accuracy GPS coordinates, sensor evidence, and initiates multi-channel contact notification.',
-      icon: Icons.emergency_rounded,
-      color: AppColors.emergency,
+          'With a connection and a recent location, you can ask opted-in volunteers nearby for help.',
+      icon: Icons.people,
+      color: AppColors.secondary,
     ),
     OnboardingPage(
-      title: 'Truthful Boundaries',
+      title: 'Privacy First',
       description:
-          'Guardian does not guarantee municipal police response. Telemetry delivery depends on cellular reception, battery levels, and carrier networks.',
-      icon: Icons.fact_check_outlined,
-      color: AppColors.warning,
-    ),
-    OnboardingPage(
-      title: 'Location Privacy by Default',
-      description:
-          'Your location is never broadcast in the background. Coordinates are only shared when you deliberately trigger an emergency SOS.',
-      icon: Icons.lock_outline_rounded,
-      color: AppColors.brand,
-    ),
-    OnboardingPage(
-      title: 'Your Trusted Circle',
-      description:
-          'Set up to 5 trusted emergency contacts. Guardian alerts your primary contact first and keeps a durable evidence audit trail.',
-      icon: Icons.people_outline_rounded,
-      color: AppColors.secondaryAccent,
-    ),
-    OnboardingPage(
-      title: 'Continuous Readiness',
-      description:
-          'On-device diagnostics actively monitor your permissions, foreground safety service, and battery settings for uninterrupted protection.',
-      icon: Icons.verified_user_outlined,
+          'Choose when to share your location. Review monitoring and location controls in Settings.',
+      icon: Icons.lock,
       color: AppColors.success,
     ),
   ];
@@ -115,56 +95,39 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 itemBuilder: (context, index) {
                   final page = _pages[index];
                   return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    padding: const EdgeInsets.all(32),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Container(
-                          width: 120,
-                          height: 120,
+                          padding: const EdgeInsets.all(32),
                           decoration: BoxDecoration(
-                            color: page.color.withValues(alpha: 0.12),
+                            color: page.color.withOpacity(0.1),
                             shape: BoxShape.circle,
-                            border: Border.all(
-                              color: page.color.withValues(alpha: 0.25),
-                              width: 2,
-                            ),
                           ),
-                          child: page.svgAsset != null
-                              ? Padding(
-                                  padding: const EdgeInsets.all(22.0),
-                                  child: SvgPicture.asset(
-                                    Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? 'assets/icons/guardian_symbol_dark.svg'
-                                        : page.svgAsset!,
-                                    fit: BoxFit.contain,
-                                  ),
-                                )
-                              : Icon(
-                                  page.icon,
-                                  size: 56,
-                                  color: page.color,
-                                ),
+                          child: Icon(
+                            page.icon,
+                            size: 80,
+                            color: page.color,
+                          ),
                         ),
-                        const SizedBox(height: 36),
+                        const SizedBox(height: 48),
                         Text(
                           page.title,
                           style: Theme.of(context)
                               .textTheme
-                              .headlineSmall
+                              .headlineMedium
                               ?.copyWith(
-                                fontWeight: FontWeight.w700,
+                                fontWeight: FontWeight.bold,
                               ),
                           textAlign: TextAlign.center,
                         ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 16),
                         Text(
                           page.description,
                           style:
-                              Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                    color: AppColors.textSecondary,
-                                    height: 1.45,
+                              Theme.of(context).textTheme.bodyLarge?.copyWith(
+                                    color: Colors.grey,
                                   ),
                           textAlign: TextAlign.center,
                         ),
@@ -179,48 +142,40 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: List.generate(_pages.length, (index) {
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
+                return Container(
                   margin: const EdgeInsets.symmetric(horizontal: 4),
                   width: _currentPage == index ? 24 : 8,
                   height: 8,
                   decoration: BoxDecoration(
                     color: _currentPage == index
-                        ? AppColors.brand
-                        : AppColors.border,
+                        ? AppColors.primary
+                        : Colors.grey[300],
                     borderRadius: BorderRadius.circular(4),
                   ),
                 );
               }),
             ),
 
-            const SizedBox(height: 28),
+            TextButton(
+              onPressed: () => context.push(Routes.emergency),
+              child: const Text('Open emergency tools'),
+            ),
 
-            // Next / Get Started Button
+            // Next/Get Started Button
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
+              padding: const EdgeInsets.symmetric(horizontal: 32),
               child: SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
                   onPressed: _nextPage,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.brand,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(double.infinity, 52),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
                   child: Text(
-                    _currentPage == _pages.length - 1
-                        ? 'Get Started'
-                        : 'Continue',
+                    _currentPage == _pages.length - 1 ? 'Get Started' : 'Next',
                   ),
                 ),
               ),
             ),
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 32),
           ],
         ),
       ),
@@ -231,15 +186,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 class OnboardingPage {
   final String title;
   final String description;
-  final IconData? icon;
-  final String? svgAsset;
+  final IconData icon;
   final Color color;
 
   OnboardingPage({
     required this.title,
     required this.description,
-    this.icon,
-    this.svgAsset,
+    required this.icon,
     required this.color,
   });
 }
