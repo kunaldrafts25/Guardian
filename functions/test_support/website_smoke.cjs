@@ -1,0 +1,82 @@
+const assert = require("node:assert/strict");
+const {createServer} = require("node:http");
+const {readFile} = require("node:fs/promises");
+const path = require("node:path");
+const {chromium} = require("playwright-core");
+const publicFiles = path.resolve(__dirname, "../../distribution/pages");
+const assets = new Set(["index.html", "releases.html", "support.html", "privacy.html", "404.html", "style.css", "guardian-evening.jpg", "guardian-together.jpg"]);
+const types = {html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", jpg: "image/jpeg"};
+async function run() {
+  const server = createServer(async (request, response) => {
+    const raw = new URL(request.url, "http://localhost").pathname.replace(/^\/guardian-downloads\//, "");
+    const file = raw || "index.html";
+    const known = assets.has(file);
+    const asset = known ? file : "404.html";
+    response.writeHead(known ? 200 : 404, {"Content-Type": types[asset.split(".").at(-1)]});
+    response.end(await readFile(path.join(publicFiles, asset)));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const site = new URL(process.env.GUARDIAN_SITE_ORIGIN ?? `http://127.0.0.1:${server.address().port}/guardian-downloads/`);
+  const browser = await chromium.launch({headless:true});
+  try {
+    const checkedLinks = new Map();
+    const hashedLinks = new Set();
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      const page = await browser.newPage({viewport:{width, height: 950}, reducedMotion: "reduce"});
+      const failedAssets = [];
+      page.on("response", response => {
+        if (["stylesheet", "image"].includes(response.request().resourceType()) && !response.ok()) failedAssets.push(response.url());
+      });
+      for (const pageName of ["", "releases.html", "privacy.html", "support.html"]) {
+        const address = new URL(pageName, site);
+        const response = await page.goto(address.href, {waitUntil:"networkidle"});
+        assert.equal(response.status(), 200);
+        assert.equal(await page.getByRole("heading", {level: 1}).count(), 1);
+        assert.ok(await page.getByRole("navigation", {name:"Main", exact:true}).isVisible());
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `Horizontal overflow on ${pageName} at ${width}`);
+        for (const image of await page.locator("main img").all()) {
+          await image.scrollIntoViewIfNeeded();
+          await image.evaluate(img => img.decode());
+          assert.ok(await image.evaluate(img => img.naturalWidth > 0 && img.alt.length > 0));
+        }
+        for (const href of await page.locator("a[href]").evaluateAll(links => links.map(link => link.href))) {
+          const url = new URL(href);
+          if (url.origin !== site.origin) continue;
+          checkedLinks.set(url.origin + url.pathname, null);
+          if (url.hash) hashedLinks.add(url.href);
+        }
+        assert.equal(await page.locator('a[href$=".apk"]').count(), 0);
+        if (pageName === "") {
+          await page.getByRole("link", {name:"See how an SOS works"}).click();
+          await page.locator("summary").filter({hasText:"Ask nearby volunteers"}).focus();
+          await page.keyboard.press("Enter");
+          assert.ok(await page.locator(".steps details[open]").getByText(/800 metres/).isVisible());
+          assert.equal(await page.locator(".steps details[open]").count(), 1);
+          await page.locator("summary").filter({hasText:"Choose who gets directions"}).click();
+          assert.ok(await page.locator(".steps details[open]").getByText(/public meeting point/).isVisible());
+          await page.locator("summary").filter({hasText:"What happens if there’s no internet?"}).click();
+          assert.ok(await page.getByText(/Calls and texts still depend/).isVisible());
+          assert.ok(await page.getByRole("link", {name:"112", exact:true}).isVisible());
+          if (process.env.GUARDIAN_SITE_SCREENSHOTS && (width === 1440 || width === 390)) {
+            await page.goto(address.href, {waitUntil:"networkidle"});
+            await page.screenshot({path:path.join(process.env.GUARDIAN_SITE_SCREENSHOTS, "guardian-full-" + width + ".png"), fullPage:true});
+          }
+        }
+      }
+      assert.deepEqual(failedAssets, []);
+      await page.close();
+    }
+    const page = await browser.newPage();
+    for (const url of checkedLinks.keys()) assert.equal((await page.request.get(url)).status(), 200, url);
+    for (const url of hashedLinks) {
+      await page.goto(url);
+      const id = decodeURIComponent(new URL(url).hash.slice(1));
+      assert.equal(await page.evaluate(target => Boolean(document.getElementById(target)), id), true, url);
+    }
+    const notFound = await page.goto(new URL("no-such-page/nested", site).href);
+    assert.equal(notFound.status(), 404);
+    assert.ok(await page.getByRole("link", {name:"Guardian home"}).isVisible());
+    console.log(`Passed 4 pages at 5 widths, image loads, keyboard and accordion controls, ${checkedLinks.size} page links, ${hashedLinks.size} jump links and custom 404.`);
+  } finally { await browser.close(); server.close(); }
+}
+run().catch(error => {console.error(error);process.exitCode=1;});
