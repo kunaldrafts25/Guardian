@@ -131,11 +131,16 @@ jobs:
       - name: Verify Gradle wrapper
         run: |
           echo '7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --strict
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
       - name: Install Android toolchain
-        run: >-
-          sdkmanager "platforms;android-34" "platforms;android-35" "platforms;android-36"
-          "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
+        run: |
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk_root" --licenses < <(printf 'y\n%.0s' {1..100}) > /dev/null
+          "$sdkmanager" --sdk_root="$sdk_root" "platform-tools" \
+            "platforms;android-34" "platforms;android-35" "platforms;android-36" \
+            "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
       - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
         with:
           flutter-version: '3.32.6'
