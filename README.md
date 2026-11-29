@@ -37,7 +37,7 @@ Guardian brings together an SOS control, trusted-contact texts, and Nearby Help,
 | Distribution | What is available |
 | --- | --- |
 | 🌐 **Public website** | The [Guardian download site](https://kunaldrafts25.github.io/guardian-downloads/) has the Android release status, installation guidance, privacy policy, and support. |
-| 📦 **GitHub developer preview** | The [versioned preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.1) contains source downloads, a static website ZIP, the verified backend image archive, checksums, and release notes. |
+| 📦 **GitHub developer preview** | The [versioned preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) contains source downloads, a static website ZIP, the verified backend image archive, checksums, and release notes. |
 | 🤖 **Android** | CI builds a debug QA APK and an unsigned release bundle. The [official download page](https://kunaldrafts25.github.io/guardian-downloads/releases.html) is the place to check for the signed pilot APK. |
 | 🍎 **iOS** | Flutter client source and platform integration are in the repo. Public TestFlight and App Store builds are pending. |
 | 🖥️ **Web app** | The Flutter client can run locally against Firebase emulators. The public website is a separate static site. |
@@ -160,10 +160,10 @@ The Android direct-download configuration sets `GUARDIAN_DIRECT_DOWNLOAD=true` a
 
 The container runs the standalone Nearby Help entry point as an unprivileged user. Public dispatch defaults to disabled. The service expects separate Firebase project credentials for live operation and an HTTPS reverse proxy for external access. The packaged port is `8085`.
 
-Download the Linux `amd64` image archive from the [developer preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.1) and load it into Docker. The matching registry tag is `ghcr.io/kunaldrafts25/guardian-backend:2.0.0-preview.1`.
+Download the Linux `amd64` image archive from the [developer preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) and load it into Docker. The matching registry tag is `ghcr.io/kunaldrafts25/guardian-backend:2.0.0-preview.2`.
 
 ~~~sh
-docker load --input guardian-backend-2.0.0-preview.1-linux-amd64.tar.gz
+docker load --input guardian-backend-2.0.0-preview.2-linux-amd64.tar.gz
 ~~~
 
 You can also build and start the image locally from the checked-out source.
