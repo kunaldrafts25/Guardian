@@ -97,11 +97,7 @@ async function signIn(page, origin, email, {fromNearbyHelp = false} = {}) {
   } else {
     await at(page, origin, "/auth/login");
   }
-  for (const [name, value] of [["Email address", email], ["Password", password]]) {
-    await enterText(page, name, value);
-  }
-  await page.getByRole("button", {name: "Login", exact: true}).click();
-  await page.waitForURL(fromNearbyHelp ? "**/#/nearby-help" : "**/#/dashboard");
+  await submitLogin(page, email, fromNearbyHelp ? "nearby-help" : "dashboard");
 }
 
 async function enterText(page, name, value) {
@@ -124,6 +120,32 @@ async function enterText(page, name, value) {
     }
   }
   assert.fail(`The browser did not enter text in the ${name} field`);
+}
+
+async function submitLogin(page, email, destination) {
+  await page.bringToFront();
+  await enterText(page, "Email address", email);
+  await enterText(page, "Password", password);
+  await page.keyboard.press("Tab");
+  const authStatuses = [];
+  const recordAuth = response => {
+    if (new URL(response.url()).pathname.endsWith("accounts:signInWithPassword")) {
+      authStatuses.push(response.status());
+    }
+  };
+  page.on("response", recordAuth);
+  try {
+    await page.getByRole("button", {name: "Login", exact: true}).click();
+    await page.waitForURL(`**/#/${destination}`);
+  } catch (error) {
+    const screen = await page.locator("body").ariaSnapshot();
+    console.error("Emulator login ended on", new URL(page.url()).hash, {
+      authStatuses, screen: screen.replaceAll(password, "[redacted]"),
+    });
+    throw error;
+  } finally {
+    page.off("response", recordAuth);
+  }
 }
 
 async function enterPhoneNumber(page, value) {
@@ -368,10 +390,7 @@ async function checkAccountDeletion(browser, origin) {
     console.log("An unattended triple-tap countdown started SOS.");
     await at(page, origin, "/delete-account");
     await page.getByRole("button", {name: "Sign in to delete your account"}).click();
-    await enterText(page, "Email address", email);
-    await enterText(page, "Password", password);
-    await page.getByRole("button", {name: "Login", exact: true}).click();
-    await page.waitForURL("**/#/delete-account");
+    await submitLogin(page, email, "delete-account");
     const deleteAccount = page.getByRole("button", {name: "Delete account", exact: true});
     await deleteAccount.click();
     await shown(page, "Permanently delete this account?");
