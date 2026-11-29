@@ -155,16 +155,20 @@ function startWorkers() {
 }
 
 if (require.main === module) {
-  const {values} = parseArgs({options: {port: {type: "string", default: "8085"}}});
+  const {values} = parseArgs({options: {
+    port: {type: "string", default: "8085"},
+    host: {type: "string", default: "127.0.0.1"},
+  }});
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid backend port");
+  if (!["127.0.0.1", "0.0.0.0"].includes(values.host)) throw new Error("Invalid backend bind address");
   const server = createServer({requestTimeout: 15_000}, (request, response) => {
     handle(request, response).catch(() => {
       if (!response.headersSent) fail(response, 500, "INTERNAL", "Guardian could not finish the request.");
     });
   });
   const timer = startWorkers();
-  server.listen(port, "127.0.0.1", () => console.log("Guardian backend listening on loopback", port));
+  server.listen(port, values.host, () => console.log(`Guardian backend listening on ${values.host}:${port}`));
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => {
       clearInterval(timer);

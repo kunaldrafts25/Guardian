@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!account_deletion.js
+!google_maps.js
+!index.js
+!nearby_push.js
+!nearby_safety.js
+!push_targets.js
+!standalone.js

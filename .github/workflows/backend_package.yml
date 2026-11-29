@@ -1,0 +1,54 @@
+name: Guardian backend package
+
+on:
+  push:
+    tags: ['v*.*.*', 'v*.*.*-*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: guardian-backend-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Verify and publish the backend container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: ghcr.io/kunaldrafts25/guardian-backend
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Build the versioned OCI image
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          docker build --pull \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$tag" \
+            --tag "$IMAGE:$tag" --file functions/Dockerfile functions
+      - name: Verify the container starts with dispatch closed
+        run: |
+          docker run -d --name guardian-package --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --env GCLOUD_PROJECT=demo-guardian \
+            --publish 127.0.0.1:8085:8085 "$IMAGE:$IMAGE_TAG"
+          trap 'docker rm -f guardian-package >/dev/null' EXIT
+          curl --silent --show-error --fail --retry 12 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:8085/healthz | jq -e '.service == "guardian-nearby-help" and .publicDispatch == false'
+          result="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --data '{"data":{}}' \
+            http://127.0.0.1:8085/v1/requestNearbyHelp)"
+          test "$result" = 401
+      - name: Publish the verified image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker push "$IMAGE:$IMAGE_TAG"
+          docker image inspect --format '{{ index .RepoDigests 0 }}' "$IMAGE:$IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"

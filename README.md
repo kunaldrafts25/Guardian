@@ -1,286 +1,202 @@
-# Guardian
+<p align="center">
+  <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="104" height="104" alt="Guardian app icon">
+</p>
 
-**A safety-orchestration MVP for durable SOS reporting, trusted-contact escalation, and controlled nearby-responder coordination.**
+<h1 align="center">Guardian</h1>
 
-[![Flutter CI](https://github.com/kunaldrafts25/Guardian/actions/workflows/flutter_ci.yml/badge.svg?branch=main)](https://github.com/kunaldrafts25/Guardian/actions/workflows/flutter_ci.yml)
-[![Flutter](https://img.shields.io/badge/Flutter-3.47.4-02569B?logo=flutter)](https://flutter.dev/)
-[![AWS SAM](https://img.shields.io/badge/AWS-SAM-FF9900?logo=amazonwebservices)](https://aws.amazon.com/serverless/sam/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-2E7D32.svg)](LICENSE)
+<p align="center"><strong>Personal safety tools that connect you with trusted contacts and nearby volunteers.</strong></p>
 
-Guardian combines a Flutter mobile client, Android-native emergency handling, and an AWS serverless backend. An emergency incident is recorded locally first, synchronized through an authenticated API, evaluated by deterministic safety policy, and then optionally enriched by Amazon Bedrock advisory reasoning. Trusted contacts and a closed cohort of approved responders can receive real notifications without exposing precise location before authorization.
+<p align="center">
+  <a href="https://kunaldrafts25.github.io/guardian-downloads/">Official website</a> ·
+  <a href="https://github.com/kunaldrafts25/Guardian/releases">Releases and downloads</a> ·
+  <a href="https://kunaldrafts25.github.io/guardian-downloads/privacy.html">Privacy</a> ·
+  <a href="https://kunaldrafts25.github.io/guardian-downloads/support.html">Support</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/kunaldrafts25/Guardian/actions/workflows/flutter_ci.yml"><img alt="Guardian CI" src="https://github.com/kunaldrafts25/Guardian/actions/workflows/flutter_ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/kunaldrafts25/Guardian/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/kunaldrafts25/Guardian?include_prereleases&amp;label=preview"></a>
+  <a href="pubspec.yaml"><img alt="Flutter client" src="https://img.shields.io/badge/Flutter-3.32.6-02569B?logo=flutter&amp;logoColor=white"></a>
+  <a href="firebase.spark.json"><img alt="Firebase backend" src="https://img.shields.io/badge/Firebase-backend-FFCA28?logo=firebase&amp;logoColor=black"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6D4AFF"></a>
+</p>
+
+<p align="center">
+  <a href="https://kunaldrafts25.github.io/guardian-downloads/"><img src="distribution/pages/guardian-together.jpg" width="760" alt="Guardian launch artwork"></a>
+</p>
+
+Guardian brings together an SOS control, trusted-contact texts, and Nearby Help, an opt-in service that can invite eligible volunteers in the area. A requester can decide whether to share a precise pin. The app also includes walking directions, arrival check-ins, saved Safe Zones, and an emergency dialer you can open without signing in.
 
 > [!IMPORTANT]
-> Guardian is a controlled MVP, not an emergency-service replacement. It does not contact police, ambulance, or other public emergency services automatically. Delivery depends on device permissions, operating-system restrictions, carrier/network availability, and correctly deployed cloud infrastructure.
+> The current GitHub release is a **developer preview**. The signed Android download and live Nearby Help pilot are pending. In an emergency, contact local emergency services directly when you can. Guardian never automatically dispatches police, ambulance, or other public emergency services.
 
-## What works today
+[Downloads](#downloads-and-status) · [How Guardian works](#how-guardian-works) · [Privacy](#privacy-and-delivery) · [Architecture](#architecture) · [Run locally](#run-locally) · [Verification](#verification) · [Contributing](#contributing)
 
-- Hold-to-activate SOS with a cancellation window and an evidence-backed incident timeline.
-- Durable local incident journal and retry queue for interrupted or offline requests.
-- Android foreground protection service with a configurable rapid screen/power-toggle panic gesture.
-- Android direct-SMS fallback to configured trusted contacts when permission and cellular service are available.
-- Android native emergency cloud outbox using WorkManager, encrypted account-bound credentials, stable event IDs, and backend session enforcement; expired access tokens are refreshed through Guardian's existing refresh endpoint.
-- Google sign-in through Cognito managed login (authorization-code + PKCE), followed by Guardian device-session enforcement.
-- Authenticated incident, session, contact, device, and responder APIs.
-- Targeted push delivery through Amazon SNS: FCM on Android and native APNs on iOS.
-- Deterministic emergency policy with optional Amazon Bedrock advisory reasoning.
-- Signed, short-lived, single-use authorization for safety-critical agent tools.
-- Append-only decision and execution ledger for agent actions.
-- Closed, manually approved responder cohort with coarse invitations.
-- Conditional mission lifecycle: `INVITED → ACCEPTED → EN_ROUTE → ARRIVED → COMPLETED`.
-- Precise-location grants that are issued only after acceptance and revoked at terminal states.
-- Google Maps SDK rendering plus Guardian-authenticated Google Places/Routes proxy endpoints; Guardian remains the emergency/location authority.
-- Light and dark semantic themes with compact-screen and large-text component coverage.
+## Downloads and status
 
-## Safety boundaries
+| Distribution | What is available |
+| --- | --- |
+| 🌐 **Public website** | The [Guardian download site](https://kunaldrafts25.github.io/guardian-downloads/) has the Android release status, installation guidance, privacy policy, and support. |
+| 📦 **GitHub developer preview** | The [versioned preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.1) contains source downloads, a static website ZIP, checksums, and release notes. |
+| 🤖 **Android** | CI builds a debug QA APK and an unsigned release bundle. The [official download page](https://kunaldrafts25.github.io/guardian-downloads/releases.html) is the place to check for the signed pilot APK. |
+| 🍎 **iOS** | Flutter client source and platform integration are in the repo. Public TestFlight and App Store builds are pending. |
+| 🖥️ **Web app** | The Flutter client can run locally against Firebase emulators. The public website is a separate static site. |
+| 🐳 **Backend image** | A tagged OCI image packages the standalone Nearby Help service. See [backend package](#backend-package) for what it contains and how to run it. |
 
-Guardian intentionally does not claim capabilities the operating systems or current product cannot guarantee:
+## How Guardian works
 
-- Android hardware-trigger behavior varies by manufacturer and requires the protection service to be enabled.
-- iOS does not permit third-party apps to intercept arbitrary power-button presses. iOS activation must use supported system surfaces or the in-app SOS flow.
-- The responder network is not a public marketplace. Responders must be manually reviewed and approved.
-- Bedrock is advisory. It cannot suppress or downgrade deterministic handling of an explicit panic event.
-- A push or SMS submission is not represented as delivered unless real delivery evidence exists. The current Android SMS path proves API/OS submission acceptance, not handset delivery.
-- Voice SOS and UI multi-tap are not active product triggers. The implemented covert Android hardware path is the native screen/power panic gesture.
-- BLE mesh relaying, wearable integration, and fall-detection ML are outside the current product scope.
+| Feature | What you can do |
+| --- | --- |
+| **SOS and practice** | Start SOS from the Emergency screen, cancel it during setup, or use practice to learn the controls without sending an alert. Open the emergency dialer directly in the app. |
+| **Guardian Circle** | Save up to five trusted contacts. Use a prefilled SMS draft or copy the SOS text. The Android build with approved SMS permission can send automatically when the user has granted permission. |
+| **Nearby Help** | Ask opted-in volunteers near the SOS location for help. Review accepts and choose whether to share an exact pin or public meeting point with an eligible helper. |
+| **Walking directions** | Search for a destination or choose a saved Safe Zone, open walking navigation in Google Maps, and set an arrival check-in. Map warnings reflect the directions provider and available data. |
+| **Arrival check-ins** | Set a timer and mark yourself safe on arrival. Overdue text delivery depends on the configured Android SMS mode, permissions, and whether the app can run. |
+| **Safe Zones** | Save places such as home or work. Monitoring uses available location fixes and waits when GPS uncertainty overlaps a zone boundary. |
+| **Android SOS gesture** | Enable the Android safety service to use three rapid changes in screen state as an SOS trigger on supported devices. Verify the gesture in practice on your own phone with the service running. |
+
+### Nearby Help from SOS to closure
+
+1. A verified user creates an SOS while online. A willing helper turns on **Available to help** and shares a recent location for matching.
+2. The backend can invite up to **25** eligible helpers within **800 m**. A helper’s availability lasts **15 minutes**. Nearby Help remains available in the app if a push is missed.
+3. The initial invitation exposes an approximate area. At least two eligible helpers must accept before the requester can grant an exact pin or public meeting point to one selected helper.
+4. A precise share expires after **five minutes** or when the SOS ends, whichever comes first. Eligibility is rechecked before the helper can open directions.
+5. **I’m Safe** ends the local SOS and requests backend closure. If the connection drops, Guardian saves the closure request and retries. Helpers may see the request until closure is confirmed or it expires.
+
+## Privacy and delivery
+
+- **Location.** Availability is opt-in and time-limited. Nearby invitations show a coarse area. A precise pin requires an explicit share and expires.
+- **Trusted contacts.** The direct-download Android build opens a text draft for the user to send. A supported automatic-SMS build can report phone-side submission, while carrier delivery may remain unknown.
+- **Push.** Firebase Cloud Messaging submission confirms acceptance by the service. Handset receipt depends on network access, device settings, and the operating system.
+- **Safe Zones and routes.** Saved zones are places you choose. Route guidance is subject to map coverage and current conditions.
+- **Account control.** The app provides a verified account deletion flow. The public privacy page also describes how to request deletion by email and what data is involved. [Privacy and account deletion](https://kunaldrafts25.github.io/guardian-downloads/privacy.html#delete-account)
+
+Use SOS practice for demonstrations. Use the verified support channel for personal information, security reports, or incidents involving someone’s location. [Guardian support](https://kunaldrafts25.github.io/guardian-downloads/support.html#contact)
 
 ## Architecture
 
-```mermaid
+~~~mermaid
 flowchart LR
-    subgraph Device[Flutter mobile app]
-        Trigger[Manual SOS or Android panic gesture]
-        Journal[(Drift incident journal and outbox)]
-        Contacts[Trusted contacts]
-        Mission[Responder mission UI]
-        Trigger --> Journal
-        Contacts --> Journal
-    end
+    App["Flutter app"]
+    Native["Android and iOS device integrations"]
+    Auth["Firebase Authentication"]
+    API["Nearby Help service"]
+    Store[("Cloud Firestore")]
+    Push["Firebase Cloud Messaging"]
+    Volunteers["Opted-in volunteers"]
+    Maps["Google Maps"]
 
-    Journal -->|HTTPS + Cognito token| API[API Gateway + FastAPI Lambda]
-    API --> Tables[(DynamoDB)]
-    API --> Events[EventBridge]
-    Events --> Agent[Guardian agent Lambda]
+    App --> Native
+    App --> Auth
+    App -->|Authenticated requests| API
+    API --> Store
+    API --> Push
+    Push --> Volunteers
+    App --> Maps
+~~~
 
-    subgraph GuardedAgent[Policy-governed agent]
-        Policy[Deterministic risk and authorization policy]
-        Advice[Amazon Bedrock advisory reasoning]
-        Ledger[(Append-only action ledger)]
-        Policy --> Advice
-        Advice --> Ledger
-    end
-
-    Agent --> Policy
-    Policy --> SNS[Amazon SNS]
-    SNS --> SMS[Trusted-contact SMS]
-    SNS --> FCM[Android FCM]
-    SNS --> APNS[iOS APNs]
-    FCM --> Mission
-    APNS --> Mission
-```
-
-The key authority boundary is simple: the model may recommend and explain, but deterministic policy decides whether a safety-critical tool is allowed. Approved actions require an incident-bound capability, and capability consumption is atomic to prevent replay.
-
-## Technology
-
-| Layer | Implementation |
+| Path | Responsibility |
 | --- | --- |
-| Mobile | Flutter, Dart, Riverpod, go_router |
-| Local durability | Drift + ordinary SQLite in OS-protected app storage; see ADR 0009 for the encryption boundary |
-| Android native | Kotlin foreground service, encrypted account-bound emergency snapshot/auth, SMS fallback, WorkManager emergency outbox |
-| Maps and location | Google Maps SDK, Guardian-proxied Google Places/Routes, geolocator |
-| API | FastAPI on AWS Lambda through Mangum and API Gateway |
-| Identity | Google federation through Amazon Cognito managed login + Guardian device sessions |
-| Data | DynamoDB with conditional writes, TTL, and point-in-time recovery |
-| Events and reasoning | EventBridge, deterministic policy, Amazon Bedrock |
-| Notifications | Amazon SNS, FCM, APNs, SMS |
-| Infrastructure | AWS SAM / CloudFormation |
+| [lib](lib/) | Flutter screens, routing, app state, authentication, SOS, maps, local persistence, and supported device services. |
+| [android](android/) and [ios](ios/) | Native platform integration, build settings, signing hooks, and permissions. |
+| [functions](functions/) | Nearby Help matching, opt-in, status changes, push, account deletion, and the standalone HTTP entry point. |
+| [firebase.json](firebase.json) and [firebase.spark.json](firebase.spark.json) | Emulator and deployment configurations for the Functions and standalone modes. |
+| [distribution/pages](distribution/pages/) | Public GitHub Pages source, including the download, privacy, support, and release-status pages. |
+| [test](test/), [integration_test](integration_test/), and [scripts](scripts/) | Flutter tests, emulator web entry point, and signing/configuration preflight. |
 
-## Repository layout
+The Android pilot architecture uses the standalone HTTPS service with Firebase Authentication, Firestore, and FCM. The [Firebase Spark configuration](firebase.spark.json) supports local development without deploying Cloud Functions. The repo also retains the Firebase Functions path for deployments that use that service. An operator runs the standalone service and manages its HTTPS endpoint and Firebase credentials separately.
 
-```text
-Guardian/
-├── android/        Android host app and native emergency services
-├── ios/            iOS runner, entitlements, CocoaPods configuration
-├── lib/
-│   ├── app/        Routing, theme, and application shell
-│   ├── core/       Database, models, providers, services, shared UI
-│   └── features/   Auth, dashboard, emergency, map, responder, settings
-├── aws/
-│   ├── agent/      Policy authorization, reasoning, tools, and ledger
-│   ├── tests/      Backend unit and API tests
-│   ├── server.py   Authenticated API surface
-│   └── template.yaml  AWS SAM infrastructure definition
-├── test/           Flutter unit, database, service, and widget tests
-└── .github/        Android, iOS, Flutter, backend, and SAM CI
-```
+## Run locally
 
-## Prerequisites
+### Requirements
 
-- Flutter `3.47.4`
-- Dart version bundled with Flutter
-- JDK 17
-- Android Studio and Android SDK 36 for Android builds
-- Python 3.12 for backend tests and local development
-- AWS CLI and AWS SAM CLI for cloud deployment
-- macOS, Xcode, CocoaPods, and an Apple Developer account for signed iOS builds
+| Tool | Version or purpose |
+| --- | --- |
+| Flutter SDK | **3.32.6** on the stable channel. Dart comes with Flutter. |
+| Node.js | **22** for the backend and browser tests. |
+| Java | **21** for Firebase emulators and **17** for Android builds, matching CI. |
+| Android SDK | Platforms 34–36, Build Tools 35.0.0, CMake 3.22.1 and NDK 27.0.12077973. |
+| Firebase CLI | CI pins **14.27.0**. Use the demo project for local development. |
+| Chromium | Installed with Playwright for browser verification. |
 
-Check the local toolchain:
+### App against Firebase emulators
 
-```powershell
-flutter doctor -v
-python --version
-sam --version
-aws --version
-```
+From the repository root, install the locked dependencies and build the emulator-only web target.
 
-## Run the mobile app
+~~~sh
+flutter pub get --enforce-lockfile
+npm --prefix functions ci --engine-strict
+flutter build web --no-pub \
+  --target integration_test/support/emulator_web.dart \
+  --dart-define=GOOGLE_MAPS_API_KEY_WEB=emulator-maps-test-key \
+  --dart-define=GUARDIAN_PRIVACY_POLICY_URL=https://guardian-policy.example/privacy \
+  --output build/emulator-web
+~~~
 
-Install packages:
+The target is restricted to `127.0.0.1` and the `demo-guardian` project. Start the Firebase emulators in one terminal and serve the build in another. For personal account use, create a test account in the Auth Emulator.
 
-```powershell
-flutter pub get
-```
+~~~sh
+npx --yes firebase-tools@14.27.0 emulators:start --project demo-guardian --only auth,firestore,functions,storage
+~~~
 
-Guardian does not use a runtime `.env` loader. For Android, download the real `google-services.json` for package `com.company.guardian` from Firebase and place it at `android/app/google-services.json`. The file is intentionally ignored by Git, and Gradle applies the Google Services plug-in automatically when it is present.
+~~~sh
+python -m http.server 8084 --bind 127.0.0.1 --directory build/emulator-web
+~~~
 
-Firebase can alternatively be configured with build-time values. This is useful for CI and environment-specific builds:
+Open `http://127.0.0.1:8084` in a browser. The demo map key is for emulator tests. Production maps and push require a correctly registered client with project-specific settings.
 
-```powershell
-flutter run `
-  --dart-define=AWS_API_ENDPOINT=https://YOUR_API_ENDPOINT `
-  --dart-define=FIREBASE_API_KEY=YOUR_FIREBASE_API_KEY `
-  --dart-define=FIREBASE_PROJECT_ID=YOUR_FIREBASE_PROJECT_ID `
-  --dart-define=FIREBASE_MESSAGING_SENDER_ID=YOUR_SENDER_ID `
-  --dart-define=FIREBASE_ANDROID_APP_ID=YOUR_ANDROID_APP_ID
-```
+### Native or configured web builds
 
-For iOS, use a real `GoogleService-Info.plist` in the Runner target or replace `FIREBASE_ANDROID_APP_ID` with these build-time values:
+Copy [guardian.config.example.json](guardian.config.example.json) to the ignored `guardian.config.json` and supply the client settings for a Firebase project you administer. For Android and iOS, set up the platform’s Firebase registration and signing configuration. Keep service credentials and signing keys on systems you control.
 
-```text
-FIREBASE_IOS_APP_ID
-FIREBASE_IOS_BUNDLE_ID=com.company.guardian
-```
+~~~sh
+flutter run --dart-define-from-file=guardian.config.json
+python scripts/release_preflight.py android --direct-download
+~~~
 
-`FIREBASE_STORAGE_BUCKET` is optional. Release builds require a valid HTTPS `AWS_API_ENDPOINT`.
+The Android direct-download configuration sets `GUARDIAN_DIRECT_DOWNLOAD=true` and `GUARDIAN_ANDROID_AUTOMATIC_SMS=false` and uses a production HTTPS `GUARDIAN_BACKEND_URL`. A public build requires production signing, an install and in-place update on a real phone, and live checks for push, SOS closure, and account deletion.
 
-Production authentication also requires the Cognito managed-login domain generated by the deployed stack:
+## Backend package
 
-```text
-COGNITO_AUTH_DOMAIN=https://guardian-<environment>-<account>.auth.<region>.amazoncognito.com
-COGNITO_CLIENT_ID=<public Cognito mobile client id>
-```
+The container runs the standalone Nearby Help entry point as an unprivileged user. Public dispatch defaults to disabled. The service expects separate Firebase project credentials for live operation and an HTTPS reverse proxy for external access. The packaged port is `8085`.
 
-Google Maps rendering uses platform-restricted SDK keys. Do not use the server-side
-Places/Routes key in the mobile application:
+~~~sh
+docker build --file functions/Dockerfile --tag guardian-backend:local functions
+docker run --rm --read-only --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --env GCLOUD_PROJECT=demo-guardian \
+  --publish 127.0.0.1:8085:8085 guardian-backend:local
+~~~
 
-```text
-Android environment/local property:
-GUARDIAN_GOOGLE_MAPS_ANDROID_API_KEY=<Android-restricted Maps SDK key>
+In another terminal, `curl http://127.0.0.1:8085/healthz` checks process readiness and reports the public dispatch flag. Use the Spark emulator smoke test for an end-to-end Firebase check. The package workflow builds, verifies, and publishes versions from Git tags. [Package workflow](https://github.com/kunaldrafts25/Guardian/actions/workflows/backend_package.yml) · [GitHub Packages](https://github.com/kunaldrafts25/Guardian/packages)
 
-iOS Runner/Config.xcconfig:
-GOOGLE_MAPS_IOS_API_KEY=<iOS bundle-restricted Maps SDK key>
-```
+## Verification
 
-The backend Places/Routes credential is supplied to the SAM stack as
-`GoogleMapsServerApiKeySecretArn` and remains in AWS Secrets Manager.
+The [CI workflow](.github/workflows/flutter_ci.yml) runs against `main` and pull requests:
 
-## Validate the project
+| Gate | Coverage |
+| --- | --- |
+| **Flutter** | Static analysis, unit and widget tests, coverage, and release tooling tests. |
+| **Firebase** | Security rules, SOS lifecycle, opt-in and location sharing, push behavior, account deletion, full Chromium scenarios, and standalone Spark operation. |
+| **Website** | Mobile and desktop layouts, navigation, and internal anchors in Chromium. |
+| **Android** | Kotlin SOS gesture tests, release bundle compilation, and debug APK signature, permissions, and checksum validation. |
 
-Run the same core checks used by CI:
-
-```powershell
-dart format --output=none --set-exit-if-changed lib test
+~~~sh
 flutter analyze --no-fatal-infos
-flutter test
-python -m pip install --requirement aws/requirements-test.txt
-python -m pytest aws/tests --quiet
-sam validate --lint --template-file aws/template.yaml
-sam build --template-file aws/template.yaml
-```
+flutter test --no-pub --dart-define=GUARDIAN_ANDROID_AUTOMATIC_SMS=true
+python -m unittest discover -s scripts
+npm --prefix functions exec -- playwright-core install chromium
+npm --prefix functions run test:website
+npx --yes firebase-tools@14.27.0 emulators:exec --config firebase.spark.json \
+  --project demo-guardian --only auth,firestore 'node functions/test_support/standalone_smoke.cjs'
+~~~
 
-Current verified baseline:
+Use the [release notes](https://github.com/kunaldrafts25/Guardian/releases) to identify a specific build and its checksums. On Linux use `sha256sum -c SHA256SUMS.txt`. On Windows use `Get-FileHash -Algorithm SHA256 <file>` and compare the result with the entry in `SHA256SUMS.txt`.
 
-- The complete Flutter and backend automated suites pass in CI.
-- Android signed release APK builds in CI.
-- iOS simulator build passes in CI.
-- SAM template validation and packaging pass in CI.
-- Zero static analysis errors or warnings (`flutter analyze --no-fatal-infos`).
+## Contributing
 
-The CI signing key is ephemeral and must never be used for distribution.
+Open a GitHub issue with the platform, release or commit, steps to reproduce, expected behavior, and what happened. For changes, keep pull requests focused and run the checks for the affected area before opening one. Use demo accounts and test locations in screenshots and reports. Send issues involving private locations, contact details, or account data through support.
 
-## Build release artifacts
-
-Android releases require all four signing environment variables:
-
-```text
-GUARDIAN_KEYSTORE_PATH
-GUARDIAN_KEYSTORE_PASSWORD
-GUARDIAN_KEY_ALIAS
-GUARDIAN_KEY_PASSWORD
-```
-
-Build the Play Store App Bundle with the same AWS/Firebase Dart defines used above:
-
-```powershell
-flutter build appbundle --release `
-  --dart-define=AWS_API_ENDPOINT=https://YOUR_API_ENDPOINT `
-  --dart-define=FIREBASE_API_KEY=YOUR_FIREBASE_API_KEY `
-  --dart-define=FIREBASE_PROJECT_ID=YOUR_FIREBASE_PROJECT_ID `
-  --dart-define=FIREBASE_MESSAGING_SENDER_ID=YOUR_SENDER_ID `
-  --dart-define=FIREBASE_ANDROID_APP_ID=YOUR_ANDROID_APP_ID
-```
-
-Verify iOS dependencies and compilation on macOS before signing:
-
-```bash
-flutter pub get
-cd ios && pod install && cd ..
-flutter build ios --simulator --no-codesign
-```
-
-A production iOS archive additionally requires an Apple team, distribution signing, Push Notifications capability, APNs credentials, and production Dart defines.
-
-## Deploy the AWS backend
-
-The SAM template creates isolated resources for each environment. Always use `EnvironmentName=staging` first and a separate `EnvironmentName=production` deployment later.
-
-```powershell
-sam validate --lint --template-file aws/template.yaml
-sam build --template-file aws/template.yaml
-sam deploy --guided --region ap-south-1
-```
-
-The deployment prompts for:
-
-| Parameter | Purpose |
-| --- | --- |
-| `EnvironmentName` | Resource isolation, for example `staging` or `production` |
-| `FcmPlatformApplicationArn` | Existing SNS platform application for Android FCM |
-| `ApnsPlatformApplicationArn` | Existing SNS APNs sandbox or production application |
-| `GoogleClientId` / `GoogleClientSecret` | Google OAuth web client used only by Cognito federation |
-| `GuardianAuthCallbackUrl` / `GuardianAuthLogoutUrl` | Registered Cognito managed-login mobile callbacks |
-| `GoogleMapsServerApiKeySecretArn` | Secrets Manager ARN containing a server-restricted Places/Routes key |
-| `IncidentRetentionDays` | TTL-backed cloud incident/evidence retention window |
-
-Never commit AWS credentials, Firebase service-account JSON, APNs keys, Android keystores, Apple signing material, or production tokens.
-
-## Before real-user distribution
-
-Automated builds are green, but production readiness still requires work that cannot be completed with repository code alone:
-
-1. Deploy isolated staging and production AWS stacks.
-2. Configure FCM HTTP v1, APNs sandbox/production, Cognito Google federation, restricted Google Maps Platform keys, Bedrock, and any approved emergency-SMS provider access.
-3. Test the complete protected-user and responder journey on physical Android and iOS devices.
-4. Use real Android and Apple distribution identities and controlled store test tracks.
-5. Publish privacy, terms, retention, support, abuse-reporting, and account-deletion policies.
-6. Implement and verify self-service account deletion before unrestricted public-store release.
-7. Keep public responder enrolment disabled until identity review, reporting, suspension, and appeal operations exist.
-8. Monitor notification failures, authentication/session failures, incident persistence, authorization denials, Maps/Routes quota failures, and crash/ANR rates during gradual rollout.
-
-## Security
-
-Do not report exploitable vulnerabilities in a public issue. Share them privately with the repository owner and include reproduction steps, affected commit, impact, and any proposed mitigation. Never include real phone numbers, location data, tokens, or credentials in a report.
-
-## License
+[Report an issue](https://github.com/kunaldrafts25/Guardian/issues/new) · [Open a pull request](https://github.com/kunaldrafts25/Guardian/compare) · [Contact support](https://kunaldrafts25.github.io/guardian-downloads/support.html#contact)
 
 Guardian is available under the [MIT License](LICENSE).
