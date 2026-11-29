@@ -184,7 +184,17 @@ async function checkContacts(page, origin) {
   await shown(page, "No Emergency Contacts");
 }
 
-async function checkManualEmergencyText({page, context}, origin) {
+async function checkManualEmergencyText(browser, origin) {
+  const {page, context} = await newDevice(browser, location);
+  try {
+    await signIn(page, origin, await account());
+    await verifyManualEmergencyText(page, context, origin);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyManualEmergencyText(page, context, origin) {
   await page.bringToFront();
   let sosAttempts = 0;
   const create = emulator + "/requestNearbyHelp";
@@ -193,11 +203,18 @@ async function checkManualEmergencyText({page, context}, origin) {
     return route.abort();
   });
   await at(page, origin, "/contacts");
+  await shown(page, "No Emergency Contacts");
   await page.getByRole("button", {name: "Add Contact", exact: true}).click();
   await enterText(page, "Name", "Manual SOS Contact");
   await enterPhoneNumber(page, "+1 (202) 555-0100");
   await page.getByRole("button", {name: "Add", exact: true}).click();
-  await shown(page, "Manual SOS Contact");
+  try {
+    await shown(page, "+12025550100");
+    await shown(page, "Manual SOS Contact");
+  } catch (error) {
+    console.error("Manual SOS contact setup:", await page.locator("body").ariaSnapshot());
+    throw error;
+  }
   await context.grantPermissions(["geolocation", "clipboard-read", "clipboard-write"], {origin});
   await at(page, origin, "/emergency");
   await page.evaluate(() => {
@@ -390,6 +407,10 @@ async function run() {
     });
     if (process.argv.includes("--account-deletion")) {
       await checkAccountDeletion(browser, origin);
+      return;
+    }
+    if (process.argv.includes("--manual-emergency-text")) {
+      await checkManualEmergencyText(browser, origin);
       return;
     }
     const [requester, first, second] = await Promise.all([
@@ -875,7 +896,7 @@ async function run() {
     }
     assert.equal(await first.page.getByRole("button", {name: "Open Google Maps directions"}).count(), 0);
     console.log("A prior SOS recovered offline after reload, and its queued closure survived another reload.");
-    await checkManualEmergencyText(requester, origin);
+    await checkManualEmergencyText(browser, origin);
     await checkAccountDeletion(browser, origin);
 
   } finally {
