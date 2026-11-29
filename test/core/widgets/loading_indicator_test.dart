@@ -10,8 +10,7 @@ import 'package:guardian/core/widgets/loading_indicator.dart';
 
 void main() {
   group('LoadingIndicator', () {
-    testWidgets('renders circular progress indicator by default',
-        (WidgetTester tester) async {
+    testWidgets('renders circular progress indicator by default', (WidgetTester tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -55,19 +54,16 @@ void main() {
 
       // Verify custom size is applied
       final sizedBox = tester.widget<SizedBox>(
-        find
-            .ancestor(
-              of: find.byType(CircularProgressIndicator),
-              matching: find.byType(SizedBox),
-            )
-            .first,
+        find.ancestor(
+          of: find.byType(CircularProgressIndicator),
+          matching: find.byType(SizedBox),
+        ).first,
       );
       expect(sizedBox.width, 40.0);
       expect(sizedBox.height, 40.0);
     });
 
-    testWidgets('renders with custom stroke width',
-        (WidgetTester tester) async {
+    testWidgets('renders with custom stroke width', (WidgetTester tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -100,8 +96,7 @@ void main() {
       expect(find.text('Loading...'), findsOneWidget);
     });
 
-    testWidgets('renders in center when centered is true',
-        (WidgetTester tester) async {
+    testWidgets('renders in center when centered is true', (WidgetTester tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
