@@ -3,6 +3,7 @@ const {randomInt, randomUUID} = require("node:crypto");
 const {createServer} = require("node:http");
 const {readFile} = require("node:fs/promises");
 const path = require("node:path");
+const {setTimeout: delay} = require("node:timers/promises");
 const {chromium} = require("playwright-core");
 const {loadFirestoreRules} = require("../test_support/firestore_rules");
 
@@ -104,6 +105,7 @@ async function enterText(page, name, value) {
   const field = page.getByRole("textbox", {name, exact: true});
   for (let attempt = 0; attempt < 3; attempt++) {
     await field.click();
+    await waitForTextEditing(page, name);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
     await page.keyboard.insertText(value);
@@ -120,6 +122,35 @@ async function enterText(page, name, value) {
     }
   }
   assert.fail(`The browser did not enter text in the ${name} field`);
+}
+
+async function waitForTextEditing(page, name) {
+  // Flutter's semantics input can have DOM focus before the engine connects
+  // its input listener. Wait for that connection before typing into the field.
+  const session = await page.context().newCDPSession(page);
+  const objectGroup = "guardian-text-input";
+  try {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const {result} = await session.send("Runtime.evaluate", {
+        expression: `(() => {
+          let input = document.activeElement;
+          while (input?.shadowRoot?.activeElement) input = input.shadowRoot.activeElement;
+          return input?.getAttribute('aria-label') === ${JSON.stringify(name)} ? input : null;
+        })()`,
+        objectGroup,
+      });
+      if (result.objectId) {
+        const {listeners} = await session.send("DOMDebugger.getEventListeners", {objectId: result.objectId});
+        await session.send("Runtime.releaseObjectGroup", {objectGroup});
+        if (listeners.some(listener => listener.type === "input")) return;
+      }
+      await delay(40);
+    }
+    assert.fail(`Flutter did not connect the ${name} text editor`);
+  } finally {
+    await session.detach();
+  }
 }
 
 async function submitLogin(page, email, destination) {
