@@ -52,3 +52,12 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null' EXIT
           docker push "$IMAGE:$IMAGE_TAG"
           docker image inspect --format '{{ index .RepoDigests 0 }}' "$IMAGE:$IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Export the exact image for offline installation
+        run: |
+          docker save "$IMAGE:$IMAGE_TAG" | gzip -n > "guardian-backend-$IMAGE_TAG-linux-amd64.tar.gz"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: guardian-backend-release-image
+          path: guardian-backend-*-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
