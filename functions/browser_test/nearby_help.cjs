@@ -104,8 +104,10 @@ async function signIn(page, origin, email, {fromNearbyHelp = false} = {}) {
 async function enterText(page, name, value) {
   const field = page.getByRole("textbox", {name, exact: true});
   for (let attempt = 0; attempt < 3; attempt++) {
+    const semanticsId = await field.evaluate(input => input.closest("flt-semantics")?.id);
+    assert.ok(semanticsId, `No Flutter semantics node for the ${name} text editor`);
     await field.click();
-    await waitForTextEditing(page, name);
+    await waitForTextEditing(page, semanticsId, name);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
     await page.keyboard.insertText(value);
@@ -124,7 +126,7 @@ async function enterText(page, name, value) {
   assert.fail(`The browser did not enter text in the ${name} field`);
 }
 
-async function waitForTextEditing(page, name) {
+async function waitForTextEditing(page, semanticsId, name) {
   // Flutter's semantics input can have DOM focus before the engine connects
   // its input listener. Wait for that connection before typing into the field.
   const session = await page.context().newCDPSession(page);
@@ -136,7 +138,8 @@ async function waitForTextEditing(page, name) {
         expression: `(() => {
           let input = document.activeElement;
           while (input?.shadowRoot?.activeElement) input = input.shadowRoot.activeElement;
-          return input?.getAttribute('aria-label') === ${JSON.stringify(name)} ? input : null;
+          const semantics = input?.closest('flt-semantics');
+          return semantics?.id === ${JSON.stringify(semanticsId)} ? input : null;
         })()`,
         objectGroup,
       });
