@@ -1,238 +1,195 @@
-name: Flutter CI
+name: Guardian CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: flutter-ci-${{ github.ref }}
+  group: guardian-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
-  FLUTTER_VERSION: '3.47.4'
+  CI: 'true'
+  FIREBASE_TOOLS_VERSION: '14.27.0'
 
 jobs:
-  flutter-test:
+  flutter:
+    name: Flutter analysis and tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          persist-credentials: false
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
+        with:
+          flutter-version: '3.32.6'
           channel: stable
           cache: true
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Verify generated database code
-        run: |
-          dart run build_runner build
-          git diff --exit-code -- lib/core/database/guardian_database.g.dart
-
-      - name: Verify formatting
-        run: dart format --output=none --set-exit-if-changed lib test
-
-      - name: Analyze project source
-        run: flutter analyze --no-fatal-infos
-
-      - name: Run tests with coverage
-        run: flutter test --coverage
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v4
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-fatal-infos
+      - run: python3 -m unittest discover -s scripts
+      - run: flutter test --no-pub --coverage --dart-define=GUARDIAN_ANDROID_AUTOMATIC_SMS=true
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          file: ./coverage/lcov.info
-          fail_ci_if_error: false
+          name: flutter-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Generate HTML coverage report
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y lcov
-          genhtml coverage/lcov.info -o coverage/html
-
-      - name: Upload coverage report
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report
-          path: coverage/html
-
-  backend-test:
+  firebase:
+    name: Firebase rules, SOS and Spark integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: aws/requirements-test.txt
-
-      - name: Install backend test dependencies
-        run: python -m pip install --requirement aws/requirements-test.txt
-
-      - name: Run backend tests
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v5.0.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm --prefix functions ci
+      - name: Audit backend runtime dependencies
+        run: npm --prefix functions audit --omit=dev --audit-level=high
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
+        with:
+          flutter-version: '3.32.6'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Build the emulator-only web app
+        run: >-
+          flutter build web --no-pub --target integration_test/support/emulator_web.dart
+          --dart-define=GOOGLE_MAPS_API_KEY_WEB=emulator-maps-test-key
+          --dart-define=GUARDIAN_PRIVACY_POLICY_URL=https://guardian-policy.example/privacy
+          --output build/emulator-web
+      - run: npm --prefix functions exec -- playwright-core install --with-deps chromium
+      - name: Run Firebase integration and browser tests
         env:
-          GUARDIAN_DEV_MODE: 'true'
-        run: python -m pytest aws/tests aws/agent/tests --quiet
-
-      - name: Check backend imports and names
-        run: python -m ruff check aws --select F
-
-      - name: Setup AWS SAM CLI
-        uses: aws-actions/setup-sam@v2
-
-      - name: Validate and package Lambda functions
-        working-directory: aws
+          FUNCTIONS_DISCOVERY_TIMEOUT: '60'
         run: |
-          sam validate --lint --template-file template.yaml
-          sam build --template-file template.yaml
-
-      - name: Verify packaged Lambda handler imports
-        working-directory: aws
+          npx --yes "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:exec --project demo-guardian \
+            --only auth,firestore,functions,storage --inspect-functions 9237 \
+            'npm --prefix functions test && npm --prefix functions run test:browser'
+      - name: Verify the standalone Spark backend
+        env:
+          GCLOUD_PROJECT: demo-guardian
         run: |
-          python -I -c "import sys; from pathlib import Path; sys.path.insert(0, str(Path('.aws-sam/build/GuardianApiFunction').resolve())); import lambda_handler; assert callable(lambda_handler.handler)"
-          python -I -c "import sys; from pathlib import Path; sys.path.insert(0, str(Path('.aws-sam/build/GuardianAgentFunction').resolve())); from agent.guardian_agent import lambda_handler; assert callable(lambda_handler)"
-          python -I -c "import sys; from pathlib import Path; sys.path.insert(0, str(Path('.aws-sam/build/GuardianWorkflowReconcilerFunction').resolve())); import workflow_reconciler; assert callable(workflow_reconciler.handler)"
+          npx --yes "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:exec --config firebase.spark.json \
+            --project demo-guardian --only auth,firestore \
+            'node functions/test_support/standalone_smoke.cjs'
+      - if: failure()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: firebase-emulator-logs
+          path: |
+            firebase-debug*.log
+            firestore-debug*.log
+          retention-days: 7
 
-  build-android:
+  website:
+    name: Public website browser checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    needs: [flutter-test, backend-test]
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          distribution: 'zulu'
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - run: npm --prefix functions ci
+      - run: npm --prefix functions exec -- playwright-core install --with-deps chromium
+      - run: npm --prefix functions run test:website
+
+  android:
+    name: Android native tests and QA artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v5.0.0
+        with:
+          distribution: temurin
           java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Verify Gradle wrapper
+        run: |
+          echo '7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --strict
+      - name: Install Android toolchain
+        run: >-
+          sdkmanager "platforms;android-34" "platforms;android-35" "platforms;android-36"
+          "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          flutter-version: '3.32.6'
           channel: stable
           cache: true
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Create ephemeral CI signing key
+      - run: flutter pub get --enforce-lockfile
+      - name: Build unsigned release bundle and exercise production Dart mode
+        run: >-
+          flutter build appbundle --release --no-pub --android-skip-build-dependency-validation
+          --dart-define=GUARDIAN_DIRECT_DOWNLOAD=true
+      - name: Test Android native SOS gestures
+        working-directory: android
+        run: ./gradlew :app:testReleaseUnitTest
+      - name: Build installable debug APK for QA
+        run: >-
+          flutter build apk --debug --no-pub --android-skip-build-dependency-validation
+          --dart-define=GUARDIAN_DIRECT_DOWNLOAD=true
+      - name: Verify the QA APK and generate checksums
         run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/guardian-ci.jks" \
-            -storepass guardian-ci-only \
-            -keypass guardian-ci-only \
-            -alias guardian-ci \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 2 \
-            -dname "CN=Guardian CI,OU=Build Verification,O=Guardian,C=IN"
-          echo "GUARDIAN_KEYSTORE_PATH=$RUNNER_TEMP/guardian-ci.jks" >> "$GITHUB_ENV"
-          echo "GUARDIAN_KEYSTORE_PASSWORD=guardian-ci-only" >> "$GITHUB_ENV"
-          echo "GUARDIAN_KEY_ALIAS=guardian-ci" >> "$GITHUB_ENV"
-          echo "GUARDIAN_KEY_PASSWORD=guardian-ci-only" >> "$GITHUB_ENV"
-
-      - name: Build signed release APK
-        run: flutter build apk --release --android-skip-build-dependency-validation
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify build/app/outputs/flutter-apk/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions build/app/outputs/flutter-apk/app-debug.apk > build/android-permissions.txt
+          if grep -F 'android.permission.SEND_SMS' build/android-permissions.txt; then
+            echo 'Direct-download APK must omit automatic SMS permission' >&2
+            exit 1
+          fi
+          sha256sum build/app/outputs/flutter-apk/app-debug.apk \
+            build/app/outputs/bundle/release/app-release.aab > build/guardian-qa-sha256.txt
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          name: ci-signed-release-apk-not-for-distribution
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: android-qa-only
+          path: |
+            build/app/outputs/flutter-apk/app-debug.apk
+            build/app/outputs/bundle/release/app-release.aab
+            build/guardian-qa-sha256.txt
+            build/android-permissions.txt
+          if-no-files-found: error
+          retention-days: 14
 
-  build-ios:
-    runs-on: macos-15
-    timeout-minutes: 30
-    needs: [flutter-test, backend-test]
+  gate:
+    name: Guardian CI required checks
+    if: always()
+    needs: [flutter, firebase, website, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      FLUTTER_RESULT: ${{ needs.flutter.result }}
+      FIREBASE_RESULT: ${{ needs.firebase.result }}
+      WEBSITE_RESULT: ${{ needs.website.result }}
+      ANDROID_RESULT: ${{ needs.android.result }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Configure unsigned Xcode build settings
+      - name: Require every job to pass
         run: |
-          mkdir -p ios/Runner
-          cat << 'EOF' > ios/Runner/Config.xcconfig
-          CODE_SIGNING_ALLOWED=NO
-          CODE_SIGNING_REQUIRED=NO
-          CODE_SIGN_IDENTITY=
-          EXPANDED_CODE_SIGN_IDENTITY=
-          EOF
-
-      - name: Setup GoogleService-Info.plist
-        run: |
-          cat << 'EOF' > ios/Runner/GoogleService-Info.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-          	<key>CLIENT_ID</key>
-          	<string>guardian-ci-client.apps.googleusercontent.com</string>
-          	<key>REVERSED_CLIENT_ID</key>
-          	<string>com.googleusercontent.apps.guardian-ci-client</string>
-          	<key>API_KEY</key>
-          	<string>guardian-ci-placeholder-api-key</string>
-          	<key>GCM_SENDER_ID</key>
-          	<string>000000000000</string>
-          	<key>PLIST_VERSION</key>
-          	<string>1</string>
-          	<key>BUNDLE_ID</key>
-          	<string>com.company.guardian</string>
-          	<key>PROJECT_ID</key>
-          	<string>guardian-ci</string>
-          	<key>STORAGE_BUCKET</key>
-          	<string>guardian-ci.invalid</string>
-          	<key>IS_ADS_ENABLED</key>
-          	<false></false>
-          	<key>IS_ANALYTICS_ENABLED</key>
-          	<false></false>
-          	<key>IS_APPINVITE_ENABLED</key>
-          	<true></true>
-          	<key>IS_GCM_ENABLED</key>
-          	<true></true>
-          	<key>IS_SIGNIN_ENABLED</key>
-          	<true></true>
-          	<key>GOOGLE_APP_ID</key>
-          	<string>1:000000000000:ios:828f1a83ad34be612f36f1</string>
-          </dict>
-          </plist>
-          EOF
-
-      - name: Install CocoaPods dependencies
-        working-directory: ios
-        run: pod install
-
-      - name: Build iOS (Simulator)
-        run: flutter build ios --simulator --no-codesign
-
-      - name: Upload iOS build
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-build
-          path: build/ios/iphonesimulator
+          printf '%s\n' "Flutter: $FLUTTER_RESULT" "Firebase: $FIREBASE_RESULT" \
+            "Website: $WEBSITE_RESULT" "Android: $ANDROID_RESULT"
+          test "$FLUTTER_RESULT" = success
+          test "$FIREBASE_RESULT" = success
+          test "$WEBSITE_RESULT" = success
+          test "$ANDROID_RESULT" = success
