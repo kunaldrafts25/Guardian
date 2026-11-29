@@ -1,0 +1,22 @@
+{
+  "name": "guardian-functions",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "start:nearby": "node standalone.js",
+    "test": "node --test",
+    "test:browser": "node browser_test/nearby_help.cjs",
+    "test:website": "node test_support/website_smoke.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.0.0",
+    "geofire-common": "^6.0.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

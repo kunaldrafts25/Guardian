@@ -1,0 +1,611 @@
+const {createHash, randomUUID} = require("node:crypto");
+const {initializeApp} = require("firebase-admin/app");
+const {getFirestore, Timestamp} = require("firebase-admin/firestore");
+const {getMessaging} = require("firebase-admin/messaging");
+const {onCall, HttpsError} = require("firebase-functions/v2/https");
+const {onDocumentCreated, onDocumentUpdated, onDocumentWritten} = require("firebase-functions/v2/firestore");
+const {geohashForLocation, geohashQueryBounds} = require("geofire-common");
+const {active, validLocation, distanceMeters} = require("./push_targets");
+const {deliverNearbyPush} = require("./nearby_push");
+const {requestAccountDeletion, processAccountDeletion, requireOpenAccount} = require("./account_deletion");
+const {applyConcern, blockRef, excludedPeers, participantRef, withoutBlocked} = require("./nearby_safety");
+
+initializeApp();
+exports.requestAccountDeletion = requestAccountDeletion;
+exports.processAccountDeletion = processAccountDeletion;
+const standalone = process.env.GUARDIAN_STANDALONE === "true";
+const db = standalone ? getFirestore() : getFirestore("community");
+const helpers = db.collection("communityHelpers");
+const installations = db.collection("communityInstallations");
+const alerts = db.collection("communityAlerts");
+const senders = db.collection("communitySenders");
+const radius = 800;
+const sessionMs = 15 * 60 * 1000;
+const dispatchWindowMs = 5 * 60 * 1000;
+const senderWindowMs = 2 * 60 * 1000;
+const buddyCount = 2;
+const maxInvites = 25;
+
+function authenticated(request, {checkApp = true} = {}) {
+  if (!request.auth || request.auth.token.firebase?.sign_in_provider === "anonymous") {
+    throw new HttpsError("unauthenticated", "Sign in to use Nearby Help.");
+  }
+  if (checkApp && process.env.GUARDIAN_ENFORCE_APP_CHECK === "true" && !request.app) {
+    throw new HttpsError("failed-precondition", "Open Guardian from a supported app or browser and try again.");
+  }
+  return request.auth.uid;
+}
+
+function verifiedHelper(request) {
+  const uid = authenticated(request);
+  const auth = request.auth.token;
+  if (!auth.email_verified && !auth.phone_number) {
+    throw new HttpsError("permission-denied", "Verify your email before volunteering.");
+  }
+  return uid;
+}
+
+function requireExpectedAccount(request, uid) {
+  if (request.data?.expectedOwner != null && request.data.expectedOwner !== uid) {
+    throw new HttpsError("permission-denied", "The signed-in account changed.");
+  }
+}
+
+function documentId(uid, key) {
+  return createHash("sha256").update(uid + ":" + key).digest("hex");
+}
+
+function point(value) {
+  const {latitude, longitude, accuracy} = value ?? {};
+  if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
+      !Number.isFinite(accuracy) || accuracy < 0 || accuracy > 200) {
+    throw new HttpsError("invalid-argument", "A recent, accurate location is required.");
+  }
+  return [latitude, longitude];
+}
+
+function alertKey(value) {
+  if (typeof value !== "string" || !/^[a-z0-9-]{10,48}$/i.test(value)) {
+    throw new HttpsError("invalid-argument", "Invalid alert ID.");
+  }
+  return value;
+}
+
+function alertView(doc, uid, {accepted = false, needsBuddy, activeHelperCount} = {}) {
+  const data = doc.data();
+  const owner = data.owner === uid;
+  return {
+    id: doc.id,
+    expiresAt: data.expiresAt.toMillis(),
+    accepted,
+    ...(!owner && validLocation(data.location) ? {
+      approximateArea: approximateArea(data.location),
+      pinShared: accepted && data.pinGrant?.helper === uid &&
+        data.pinGrant.expiresAt > Date.now(),
+    } : {}),
+    ...(owner && data.pinGrant?.expiresAt > Date.now() ? {
+      sharedParticipant: participantRef(doc.id, data.pinGrant.helper),
+    } : {}),
+    helperCount: data.accepted.length,
+    ...(owner && activeHelperCount != null ? {activeHelperCount} : {}),
+    invitedCount: owner ? data.invited.length : null,
+    ...(owner && data.accepted.length ? {
+      acceptedParticipants: data.accepted.map(helper => participantRef(doc.id, helper)),
+    } : {}),
+    requestKey: owner ? data.requestKey : null,
+    needsBuddy: needsBuddy ?? (data.accepted.length < buddyCount),
+  };
+}
+
+function approximateArea([latitude, longitude]) {
+  const centre = (value, limit) => Math.min(limit - 0.0025,
+    Math.max(-limit + 0.0025, Math.floor(value / 0.005) * 0.005 + 0.0025));
+  return {latitude: centre(latitude, 90), longitude: centre(longitude, 180), radiusMetres: 400};
+}
+
+function installationKey(value) {
+  if (typeof value !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new HttpsError("invalid-argument", "Invalid installation.");
+  }
+  return value.toLowerCase();
+}
+
+function notificationToken(value) {
+  if (value != null && (typeof value !== "string" || !value.trim() || value.length > 4096)) {
+    throw new HttpsError("invalid-argument", "Invalid notification token.");
+  }
+  return value ?? null;
+}
+
+function availabilityId(profile) {
+  return profile.sessionId ?? `legacy-${profile.expiresAt.toMillis()}`;
+}
+
+exports.setHelperAvailability = onCall({maxInstances: 20}, async (request) => {
+  const uid = authenticated(request);
+  requireExpectedAccount(request, uid);
+  const helper = helpers.doc(uid);
+  const id = request.data?.installationId == null ? null : installationKey(request.data.installationId);
+  if (request.data?.available === false) {
+    await db.runTransaction(async tx => {
+      await requireOpenAccount(db, uid, tx);
+      const profile = (await tx.get(helper)).data();
+      if (!profile || (request.data.thisDeviceOnly && id !== profile.installationId)) return;
+      const expected = request.data.expectedAvailabilityId;
+      if (expected != null && availabilityId(profile) !== expected) return;
+      const installation = profile.installationId ? installations.doc(profile.installationId) : null;
+      const binding = installation ? (await tx.get(installation)).data() : null;
+      tx.delete(helper);
+      if (binding?.owner === uid) tx.delete(installation);
+    });
+    return {expiresAt: null};
+  }
+
+  verifiedHelper(request);
+  const location = point(request.data);
+  const token = notificationToken(request.data?.token);
+  if (token && !id) throw new HttpsError("invalid-argument", "An installation is required for push.");
+  const newSessionId = randomUUID();
+  return db.runTransaction(async tx => {
+    await requireOpenAccount(db, uid, tx);
+    const profile = (await tx.get(helper)).data();
+    const previousId = profile?.installationId;
+    if (previousId && previousId !== id) {
+      const previous = installations.doc(previousId);
+      if ((await tx.get(previous)).get("owner") === uid) tx.delete(previous);
+    }
+    const now = Date.now();
+    const expiresAt = Timestamp.fromMillis(now + sessionMs);
+    const sessionId = active(profile, now) && (profile.installationId ?? null) === id
+      ? profile.sessionId ?? newSessionId
+      : newSessionId;
+    tx.set(helper, {
+      location, geohash: geohashForLocation(location), installationId: id, expiresAt, sessionId,
+      ...(standalone && {matchPending: true}),
+    });
+    if (id) tx.set(installations.doc(id), {owner: uid, token, expiresAt});
+    return {expiresAt: expiresAt.toMillis(), availabilityId: sessionId};
+  });
+});
+
+exports.syncHelperPushRegistration = onCall({maxInstances: 20}, async request => {
+  const uid = authenticated(request);
+  if (request.data?.expectedOwner !== uid) {
+    throw new HttpsError("permission-denied", "The signed-in account changed.");
+  }
+  const id = installationKey(request.data?.installationId);
+  const token = notificationToken(request.data?.token);
+  const installation = installations.doc(id);
+  return db.runTransaction(async tx => {
+    await requireOpenAccount(db, uid, tx);
+    const [bindingDoc, profileDoc] = await Promise.all([tx.get(installation), tx.get(helpers.doc(uid))]);
+    const binding = bindingDoc.data();
+    const profile = profileDoc.data();
+    if (binding && binding.owner !== uid) {
+      // A different account is now using this installation. It must opt in separately.
+      if (request.data.checkOnly === true) tx.delete(installation);
+      return {eligible: false};
+    }
+    if (!active(binding) || !active(profile) || profile.installationId !== id) {
+      return {eligible: false};
+    }
+    if (request.data.checkOnly === true) return {eligible: true};
+    if (binding.token !== token) tx.update(installation, {token});
+    return {eligible: true};
+  });
+});
+
+async function previousDispatch(uid, history, now, readAlert) {
+  const recent = timestamp => timestamp instanceof Timestamp &&
+    now - timestamp.toMillis() < senderWindowMs;
+  if (!recent(history?.last)) return null;
+  const id = history.lastAlertId;
+  if (!recent(history.previous) && typeof id === "string" && /^[0-9a-f]{64}$/.test(id)) {
+    const alert = (await readAlert(alerts.doc(id))).data();
+    if (alert?.owner === uid && alert.closed === true) return history.last;
+  }
+  throw new HttpsError("resource-exhausted",
+    "A recent Nearby Help request is still active or the short request limit was reached.",
+    {reason: "nearby-request-limit"});
+}
+
+async function closestHelpers(location, owner) {
+  const [excluded, results] = await Promise.all([
+    excludedPeers(db, owner),
+    Promise.all(geohashQueryBounds(location, radius).map(([start, end]) =>
+      helpers.orderBy("geohash").startAt(start).endAt(end).get())),
+  ]);
+  const candidates = new Map();
+  const now = Date.now();
+  for (const result of results) {
+    for (const doc of result.docs) {
+      const helper = doc.data();
+      if (doc.id === owner || excluded.has(doc.id) || !active(helper, now)) continue;
+      const meters = distanceMeters(location, helper.location);
+      if (meters <= radius) candidates.set(doc.id, meters);
+    }
+  }
+  return [...candidates].sort((a, b) => a[1] - b[1]).slice(0, maxInvites).map(([id]) => id);
+}
+
+async function addNearbyInvites(target, candidates) {
+  if (!candidates.length) return;
+  await db.runTransaction(async tx => {
+    const data = (await tx.get(target)).data();
+    if (!active(data) || data.invited.length >= maxInvites) return;
+    const pending = await withoutBlocked(db, data.owner,
+      candidates.filter(uid => uid !== data.owner && !data.invited.includes(uid)), tx);
+    if (!pending.length) return;
+    const profiles = await tx.getAll(...pending.map(uid => helpers.doc(uid)));
+    const now = Date.now();
+    if (!active(data, now)) return;
+    const added = profiles.filter(doc => availableNear(doc.data(), data.location, now))
+      .slice(0, maxInvites - data.invited.length).map(doc => doc.id);
+    if (!added.length) return;
+    tx.update(target, {invited: [...data.invited, ...added], push: {...data.push, complete: false}});
+  });
+}
+
+exports.requestNearbyHelp = onCall(async (request) => {
+  const uid = authenticated(request);
+  if (process.env.GUARDIAN_PAUSE_DISPATCH === "true") {
+    throw new HttpsError("failed-precondition", "Nearby Help is temporarily paused.");
+  }
+  if (request.data?.expectedOwner != null && request.data.expectedOwner !== uid) {
+    throw new HttpsError("permission-denied", "Sign in to the account that sent this SOS.");
+  }
+  await requireOpenAccount(db, uid);
+  const key = alertKey(request.data?.id);
+  const location = point(request.data);
+  const target = alerts.doc(documentId(uid, key));
+  // The alert ID is stable across a retry after a lost response.
+  const sender = senders.doc(uid);
+  const [existing, recent] = await Promise.all([target.get(), sender.get()]);
+  if (existing.exists) {
+    if (!active(existing.data())) throw new HttpsError("failed-precondition", "This SOS has ended.");
+    return alertView(existing, uid);
+  }
+  const requestedAt = request.data?.startedAt;
+  const receivedAt = Date.now();
+  if (requestedAt != null &&
+      (!Number.isSafeInteger(requestedAt) || requestedAt <= 0 || requestedAt > receivedAt + 120000)) {
+    throw new HttpsError("invalid-argument", "Invalid SOS start time.");
+  }
+  const startedAt = Math.min(receivedAt, requestedAt ?? receivedAt);
+  if (receivedAt >= startedAt + dispatchWindowMs) {
+    throw new HttpsError("failed-precondition", "The time to send this SOS has passed.");
+  }
+  await previousDispatch(uid, recent.data(), receivedAt, ref => ref.get());
+  const invited = await closestHelpers(location, uid);
+  return db.runTransaction(async (tx) => {
+    await requireOpenAccount(db, uid, tx);
+    const [previous, previousAlert] = await Promise.all([tx.get(sender), tx.get(target)]);
+    if (previousAlert.exists) {
+      if (!active(previousAlert.data())) throw new HttpsError("failed-precondition", "This SOS has ended.");
+      return alertView(previousAlert, uid);
+    }
+    const createdAt = Date.now();
+    if (createdAt >= startedAt + dispatchWindowMs) {
+      throw new HttpsError("failed-precondition", "The time to send this SOS has passed.");
+    }
+    const last = await previousDispatch(uid, previous.data(), createdAt, ref => tx.get(ref));
+    const permitted = await withoutBlocked(db, uid, invited, tx);
+    const profiles = permitted.length ? await tx.getAll(...permitted.map(id => helpers.doc(id))) : [];
+    const currentInvites = profiles
+      .filter(doc => availableNear(doc.data(), location, createdAt)).map(doc => doc.id);
+    const data = {
+      owner: uid, requestKey: key, location, geohash: geohashForLocation(location),
+      invited: currentInvites, accepted: [], closed: false,
+      ...(standalone && {push: {complete: false, nextAttemptAt: 0}}),
+      expiresAt: Timestamp.fromMillis(startedAt + sessionMs),
+    };
+    tx.set(sender, {
+      last: Timestamp.fromMillis(createdAt),
+      lastAlertId: target.id,
+      ...(last && {previous: last}),
+      expiresAt: Timestamp.fromMillis(createdAt + sessionMs),
+    });
+    tx.create(target, data);
+    return alertView({id: target.id, data: () => data}, uid);
+  });
+});
+
+exports.notifyNearbyHelpers = onDocumentCreated(
+  {document: "communityAlerts/{id}", database: "community", retry: true, timeoutSeconds: 60},
+  async (event) => {
+    if (!event.data) return;
+    const alert = event.data.data();
+    if (active(alert) && validLocation(alert.location) && alert.invited.length < buddyCount) {
+      // A helper may have opted in between the initial search and the request commit.
+      await addNearbyInvites(event.data.ref, await closestHelpers(alert.location, alert.owner));
+    }
+    await sendNearbyPush(event.data.ref);
+  },
+);
+
+function sendNearbyPush(ref) {
+  return deliverNearbyPush({
+    db, ref, radius,
+    send: message => getMessaging().sendEachForMulticast(message),
+  });
+}
+
+exports.notifyAdditionalNearbyHelpers = onDocumentUpdated(
+  {document: "communityAlerts/{id}", database: "community", retry: true, timeoutSeconds: 60},
+  async (event) => {
+    const before = event.data?.before.data();
+    const after = event.data?.after.data();
+    if (!active(after) || !after.invited.some(uid => !before?.invited?.includes(uid))) return;
+    await sendNearbyPush(event.data.after.ref);
+  },
+);
+
+exports.matchAvailableHelper = onDocumentWritten(
+  {document: "communityHelpers/{uid}", database: "community", retry: true, timeoutSeconds: 60},
+  async (event) => {
+    const previous = event.data?.before.data();
+    const helper = event.data?.after.data();
+    if (!active(helper) || !validLocation(helper.location) ||
+        (previous?.sessionId === helper.sessionId &&
+          distanceMeters(previous?.location, helper.location) === 0)) return;
+    await matchHelper(event.params.uid, helper);
+  },
+);
+
+async function matchHelper(uid, helper) {
+    const now = Timestamp.now();
+    const results = await Promise.all(geohashQueryBounds(helper.location, radius).map(([start, end]) =>
+      alerts.where("closed", "==", false)
+        .where("geohash", ">=", start).where("geohash", "<=", end)
+        .where("expiresAt", ">", now)
+        .orderBy("geohash").orderBy("expiresAt").limit(maxInvites).get()));
+    const targets = new Map();
+    for (const result of results) {
+      for (const doc of result.docs) {
+        const alert = doc.data();
+        if (alert.owner === uid || alert.invited.includes(uid) ||
+            alert.invited.length >= maxInvites || !availableNear(helper, alert.location, now.toMillis())) {
+          continue;
+        }
+        targets.set(doc.id, doc.ref);
+      }
+    }
+    await Promise.all([...targets.values()].slice(0, maxInvites).map(ref => addNearbyInvites(ref, [uid])));
+}
+
+// Only the standalone process consumes these workers.
+if (standalone) {
+  exports.standaloneWorkers = {matchHelper, sendNearbyPush};
+}
+exports.listNearbyHelp = onCall({maxInstances: 20}, async (request) => {
+  const uid = authenticated(request);
+  requireExpectedAccount(request, uid);
+  await requireOpenAccount(db, uid);
+  const [helper, invited, own, excluded] = await Promise.all([
+    helpers.doc(uid).get(),
+    alerts.where("invited", "array-contains", uid).where("expiresAt", ">", Timestamp.now()).get(),
+    alerts.where("owner", "==", uid).where("expiresAt", ">", Timestamp.now()).get(),
+    excludedPeers(db, uid),
+  ]);
+  const now = Date.now();
+  const profile = helper.data();
+  const available = active(profile, now);
+  const nearby = available ? invited.docs.filter((doc) => {
+    const alert = doc.data();
+    return active(alert, now) && !excluded.has(alert.owner) && availableNear(profile, alert.location, now);
+  }) : [];
+  const ownActive = own.docs.filter(doc => active(doc.data(), now));
+  const buddyIds = nearby.flatMap(doc => {
+    const alert = doc.data();
+    return hasCurrentAcceptance(alert, uid, profile) ? alert.accepted.filter(id => id !== uid) : [];
+  });
+  const helperIds = [...new Set([...buddyIds, ...ownActive.flatMap(doc => doc.get("accepted"))])];
+  const [profiles, blockedBuddies] = await Promise.all([
+    helperIds.length ? db.getAll(...helperIds.map(id => helpers.doc(id))) : [],
+    Promise.all(nearby.map(doc => {
+      const alert = doc.data();
+      return withoutBlocked(db, alert.owner, hasCurrentAcceptance(alert, uid, profile)
+        ? alert.accepted.filter(id => id !== uid && !excluded.has(id))
+        : []);
+    })),
+  ]);
+  const byId = new Map(profiles.map(doc => [doc.id, doc.data()]));
+  return {
+    availableUntil: available ? profile.expiresAt.toMillis() : null,
+    availabilityId: available ? availabilityId(profile) : null,
+    requests: [
+      ...nearby.map((doc, index) => {
+        const alert = doc.data();
+        const accepted = hasCurrentAcceptance(alert, uid, profile);
+        const hasBuddy = accepted && blockedBuddies[index].some(id =>
+          availableAcceptance(alert, id, byId.get(id), now));
+        return alertView(doc, uid, {accepted, needsBuddy: !hasBuddy});
+      }),
+      ...ownActive.map(doc => {
+        const data = doc.data();
+        const alert = {...data, invited: data.invited.filter(id => !excluded.has(id)),
+          accepted: data.accepted.filter(id => !excluded.has(id))};
+        const activeHelperCount = alert.accepted.filter(id =>
+          availableAcceptance(alert, id, byId.get(id), now)).length;
+        return alertView({id: doc.id, data: () => alert}, uid,
+          {activeHelperCount, needsBuddy: activeHelperCount < buddyCount});
+      }),
+    ],
+  };
+});
+
+function availableNear(profile, location, now) {
+  return active(profile, now) && distanceMeters(profile.location, location) <= radius;
+}
+
+function hasCurrentAcceptance(alert, uid, profile) {
+  return Boolean(profile?.sessionId && alert.acceptanceSessions?.[uid] === profile.sessionId);
+}
+
+function availableAcceptance(alert, uid, profile, now) {
+  return hasCurrentAcceptance(alert, uid, profile) && availableNear(profile, alert.location, now);
+}
+
+exports.acceptNearbyHelp = onCall({maxInstances: 20}, async (request) => {
+  const uid = verifiedHelper(request);
+  requireExpectedAccount(request, uid);
+  const id = request.data?.id;
+  if (typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) {
+    throw new HttpsError("invalid-argument", "Invalid request ID.");
+  }
+  const target = alerts.doc(id);
+  const newSessionId = randomUUID();
+  return db.runTransaction(async (tx) => {
+    await requireOpenAccount(db, uid, tx);
+    const [doc, helper] = await Promise.all([tx.get(target), tx.get(helpers.doc(uid))]);
+    const data = doc.data();
+    const profile = helper.data();
+    const now = Date.now();
+    if (!active(data, now) || !data.invited.includes(uid)) {
+      throw new HttpsError("not-found", "This request is no longer available.");
+    }
+    if ((await tx.get(blockRef(db, uid, data.owner))).exists) {
+      throw new HttpsError("not-found", "This request is no longer available.");
+    }
+    if (request.data?.withdraw === true) {
+      const acceptanceSessions = {...data.acceptanceSessions};
+      delete acceptanceSessions[uid];
+      tx.update(target, {accepted: data.accepted.filter((id) => id !== uid), acceptanceSessions,
+        pinGrant: null});
+      return {withdrawn: true};
+    }
+    const fresh = point(request.data);
+    if (!active(profile, now) || distanceMeters(fresh, data.location) > radius) {
+      throw new HttpsError("failed-precondition", "You must be available and within 800 m.");
+    }
+    if (request.data?.accept === false) {
+      if (!hasCurrentAcceptance(data, uid, profile)) {
+        throw new HttpsError("failed-precondition", "Accept this SOS before requesting directions.");
+      }
+      if (data.accepted.length < buddyCount) {
+        throw new HttpsError("failed-precondition", "Wait for another helper to accept.");
+      }
+      const permitted = await withoutBlocked(db, data.owner, data.accepted.filter(id => id !== uid), tx);
+      const buddies = await withoutBlocked(db, uid, permitted, tx);
+      if (!buddies.length) {
+        throw new HttpsError("failed-precondition", "No other accepted helper is still available nearby.");
+      }
+      const otherProfiles = await tx.getAll(...buddies.map((id) => helpers.doc(id)));
+      const checkedAt = Date.now();
+      if (!active(data, checkedAt) || !active(profile, checkedAt)) {
+        throw new HttpsError("failed-precondition", "This SOS or your availability has expired.");
+      }
+      if (!otherProfiles.some(doc => availableAcceptance(data, doc.id, doc.data(), checkedAt))) {
+        throw new HttpsError("failed-precondition", "No other accepted helper is still available nearby.");
+      }
+      if (data.pinGrant?.helper !== uid || data.pinGrant.sessionId !== profile.sessionId ||
+          data.pinGrant.expiresAt <= checkedAt) {
+        throw new HttpsError("permission-denied", "The requester has not shared their exact pin with you.");
+      }
+      return data.pinGrant.meetingPoint
+        ? {meetingPoint: data.pinGrant.meetingPoint}
+        : {latitude: data.location[0], longitude: data.location[1]};
+    }
+    const sessionId = profile.sessionId ?? newSessionId;
+    tx.update(helpers.doc(uid), {location: fresh, geohash: geohashForLocation(fresh), sessionId});
+    if (!hasCurrentAcceptance(data, uid, profile)) {
+      data.accepted = [...new Set([...data.accepted, uid])];
+      tx.update(target, {accepted: data.accepted, acceptanceSessions: {
+        ...data.acceptanceSessions, [uid]: sessionId,
+      }});
+    }
+    return alertView({id: doc.id, data: () => data}, uid, {accepted: true});
+  });
+});
+
+exports.setNearbyPinSharing = onCall(async request => {
+  const uid = authenticated(request);
+  requireExpectedAccount(request, uid);
+  const {id, participant, meetingPoint} = request.data ?? {};
+  if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) ||
+      (participant !== null && typeof participant !== "string") ||
+      (meetingPoint != null && (typeof meetingPoint !== "string" ||
+        !meetingPoint.trim() || meetingPoint.length > 160 || /[\r\n]/.test(meetingPoint)))) {
+    throw new HttpsError("invalid-argument", "Choose an accepted helper or revoke sharing.");
+  }
+  const target = alerts.doc(id);
+  await db.runTransaction(async tx => {
+    await requireOpenAccount(db, uid, tx);
+    const alert = (await tx.get(target)).data();
+    if (!active(alert) || alert.owner !== uid) {
+      throw new HttpsError("not-found", "This request is no longer available.");
+    }
+    if (participant === null) {
+      tx.update(target, {pinGrant: null});
+      return;
+    }
+    const selected = alert.accepted.find(helper => participantRef(id, helper) === participant);
+    if (!selected) throw new HttpsError("failed-precondition", "Choose an accepted helper.");
+    const permitted = await withoutBlocked(db, uid, alert.accepted, tx);
+    const buddies = await withoutBlocked(db, selected, permitted.filter(helper => helper !== selected), tx);
+    const profiles = await tx.getAll(...[selected, ...buddies].map(helper => helpers.doc(helper)));
+    const now = Date.now();
+    if (!active(alert, now) || !permitted.includes(selected) ||
+        !availableAcceptance(alert, selected, profiles[0].data(), now) ||
+        !profiles.slice(1).some(profile => availableAcceptance(alert, profile.id, profile.data(), now))) {
+      throw new HttpsError("failed-precondition", "Two accepted helpers must still be available nearby.");
+    }
+    tx.update(target, {pinGrant: {helper: selected, sessionId: profiles[0].get("sessionId"),
+      ...(meetingPoint != null && {meetingPoint: meetingPoint.trim()}),
+      expiresAt: Math.min(now + 5 * 60 * 1000, alert.expiresAt.toMillis())}});
+  });
+  return {saved: true};
+});
+
+exports.submitNearbyConcern = onCall({maxInstances: 10}, async request => {
+  const uid = authenticated(request);
+  requireExpectedAccount(request, uid);
+  await applyConcern(db, uid, request.data);
+  return {saved: true};
+});
+
+exports.closeNearbyHelp = onCall(async (request) => {
+  const uid = authenticated(request, {checkApp: !standalone});
+  if (request.data?.expectedOwner != null && request.data.expectedOwner !== uid) {
+    throw new HttpsError("permission-denied", "Sign in to the account that sent this SOS.");
+  }
+  const key = alertKey(request.data?.id);
+  const target = alerts.doc(documentId(uid, key));
+  await db.runTransaction(async (tx) => {
+    await requireOpenAccount(db, uid, tx);
+    const doc = await tx.get(target);
+    // Keep the ID reserved for retries while removing the location and volunteer data.
+    const expiresAt = doc.get("expiresAt");
+    tx.set(target, {
+      owner: uid,
+      closed: true,
+      expiresAt: expiresAt instanceof Timestamp
+        ? expiresAt : Timestamp.fromMillis(Date.now() + sessionMs),
+    });
+  });
+  return {closed: true};
+});
+const {defineSecret} = require("firebase-functions/params");
+const mapsKey = defineSecret("GOOGLE_MAPS_SERVER_KEY");
+
+const {mapRequest, fetchMapData} = require("./google_maps");
+
+exports.googleMapData = onCall({secrets: [mapsKey], maxInstances: 10}, async (request) => {
+  const uid = authenticated(request);
+  const googleRequest = mapRequest(request.data ?? {});
+
+  const now = Date.now();
+  const minute = Math.floor(now / 60000);
+  const quota = db.collection("mapsQuota").doc(uid);
+  await db.runTransaction(async (tx) => {
+    await requireOpenAccount(db, uid, tx);
+    const usage = (await tx.get(quota)).data();
+    const count = usage?.minute === minute ? usage.count + 1 : 1;
+    if (count > 30) throw new HttpsError("resource-exhausted", "Try Maps again in a minute.");
+    tx.set(quota, {minute, count, expiresAt: Timestamp.fromMillis(now + 60 * 60 * 1000)});
+  });
+
+  return fetchMapData(googleRequest, mapsKey.value());
+});
