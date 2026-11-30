@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:guardian/app/routes.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/contacts_provider.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
 import 'package:guardian/core/services/sos_service.dart';
+import 'package:guardian/features/dashboard/presentation/screens/dashboard_screen.dart';
 import 'package:guardian/features/emergency/presentation/screens/emergency_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -111,6 +114,57 @@ void main() {
       expect(notifier.isHoldCountdown(nextHold), isTrue);
       notifier.cancelHoldCountdown(nextHold);
     } finally {
+      container.dispose();
+    }
+  });
+
+  testWidgets('Home exposes Nearby Help and keeps an SOS tap safe',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final auth = MockFirebaseAuth(signedIn: true);
+    final container = ProviderContainer(overrides: [
+      firebaseAuthProvider.overrideWithValue(auth),
+    ]);
+    final router = GoRouter(
+      initialLocation: Routes.dashboard,
+      routes: [
+        GoRoute(
+          path: Routes.dashboard,
+          builder: (context, state) => const DashboardScreen(),
+        ),
+        GoRoute(
+          path: Routes.emergency,
+          builder: (context, state) => const Text('Emergency controls'),
+        ),
+        GoRoute(
+          path: Routes.nearbyHelp,
+          builder: (context, state) => const Text('Nearby requests'),
+        ),
+      ],
+    );
+    try {
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(routerConfig: router),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Trusted Circle'), findsOneWidget);
+      expect(find.text('Safety check-in'), findsOneWidget);
+
+      await tester.tap(find.text('Nearby Help'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nearby requests'), findsOneWidget);
+      router.pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('SOS'));
+      await tester.pumpAndSettle();
+      expect(find.text('Emergency controls'), findsOneWidget);
+      expect(container.read(emergencyProvider).state, SosState.idle);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      router.dispose();
       container.dispose();
     }
   });

@@ -76,12 +76,17 @@ class NearbyHelpService {
             permission == LocationPermission.unableToDetermine)) {
       throw const FormatException('Allow location access to use Nearby Help.');
     }
-    return Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 10),
-      ),
-    );
+    try {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+    } on LocationServiceDisabledException {
+      throw const FormatException(
+          'Turn on location services to use Nearby Help.');
+    }
   }
 
   static Future<({int? expiresAt, String? availabilityId, bool pushEnabled})>

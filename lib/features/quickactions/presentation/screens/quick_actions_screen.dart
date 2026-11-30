@@ -37,25 +37,6 @@ class QuickActionsScreen extends ConsumerWidget {
               const SizedBox(height: 24),
             ],
 
-            // Fake Call Section
-            Text(
-              'Fake Call',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Simulate a call while Guardian is open. The schedule ends when the app closes.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.grey,
-                  ),
-            ),
-            const SizedBox(height: 12),
-            _buildFakeCallSection(context),
-
-            const SizedBox(height: 32),
-
             // Check-In Timer Section
             Text(
               'Check-In Timer',
@@ -76,6 +57,14 @@ class QuickActionsScreen extends ConsumerWidget {
             _buildCheckInSection(context, ref, checkInState),
             if (checkInState.notificationStatus != null)
               Text(checkInState.notificationStatus!),
+
+            const SizedBox(height: 24),
+            ExpansionTile(
+              leading: const Icon(Icons.phone_in_talk_outlined),
+              title: const Text('Simulated call'),
+              subtitle: const Text('Runs while Guardian is open'),
+              children: [_buildFakeCallSection(context)],
+            ),
 
             if (SosTriggerNotifier.supportsSensorTriggers) ...[
               const SizedBox(height: 32),

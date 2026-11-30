@@ -45,10 +45,10 @@ async function run() {
           checkedLinks.set(url.origin + url.pathname, null);
           if (url.hash) hashedLinks.add(url.href);
         }
-        assert.equal(await page.locator('a[href$=".apk"]').count(), 0);
+        assert.equal(await page.locator('a[href$=".apk"]').count(), pageName === "releases.html" ? 1 : 0);
         if (pageName === "") {
-          assert.ok(await page.getByText("Nearby Help is live for invited testers", {exact:true}).isVisible());
-          assert.ok(await page.getByRole("link", {name:"View Android release", exact:true}).isVisible());
+          assert.ok(await page.getByText(/Free Android download/).isVisible());
+          assert.equal(await page.locator(".hero-copy").getByRole("link", {name:"Download for Android", exact:true}).getAttribute("href"), "releases.html#download");
           const preview = await page.locator(".hero-image .phone").boundingBox();
           const hero = await page.locator(".hero-image").boundingBox();
           assert.ok(preview && hero && preview.y >= hero.y && preview.y + preview.height <= hero.y + hero.height, `App preview clipped at ${width}px`);
@@ -68,7 +68,11 @@ async function run() {
           }
         }
         if (pageName === "releases.html") {
-          assert.ok(await page.getByText("Invite-only pilot active", {exact:true}).isVisible());
+          assert.ok(await page.getByText("Public Android release", {exact:true}).isVisible());
+          assert.equal(await page.getByRole("link", {name:"Download signed APK", exact:true}).getAttribute("href"),
+            "https://github.com/kunaldrafts25/Guardian/releases/download/v2.1.0/Guardian-2.1.0-build4.apk");
+          assert.equal(await page.getByRole("link", {name:"SHA-256 checksum", exact:true}).getAttribute("href"),
+            "https://github.com/kunaldrafts25/Guardian/releases/download/v2.1.0/Guardian-2.1.0-build4.sha256");
         }
       }
       assert.deepEqual(failedAssets, []);

@@ -73,6 +73,10 @@ async function handle(request, response) {
     return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
       {reason: "nearby-invite-required"});
   }
+  if (publicPilot && name === "requestNearbyHelp" && !token.email_verified && !token.phone_number) {
+    return fail(response, 403, "PERMISSION_DENIED", "Verify your email or phone before requesting Nearby Help.",
+      {reason: "nearby-verification-required"});
+  }
   const now = Date.now();
   for (const [uid, quota] of quotas) {
     if (quota.until <= now) quotas.delete(uid);

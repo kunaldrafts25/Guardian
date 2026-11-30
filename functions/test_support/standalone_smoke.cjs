@@ -8,7 +8,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_
   throw Error("The standalone smoke test requires local emulators.");
 }
 const auth = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts`;
-async function createAccount() {
+async function createAccount(verified = true) {
   const email = `${randomUUID()}@example.test`;
   const password = randomUUID();
   const response = await fetch(auth + ":signUp?key=demo", {
@@ -21,7 +21,7 @@ async function createAccount() {
   const updated = await fetch(auth + ":update?key=demo", {
     method: "POST",
     headers: {"Content-Type": "application/json", Authorization: "Bearer owner"},
-    body: JSON.stringify({localId: account.localId, emailVerified: true, returnSecureToken: true}),
+    body: JSON.stringify({localId: account.localId, emailVerified: verified, returnSecureToken: true}),
   });
   assert.equal(updated.status, 200);
   const signedIn = await fetch(auth + ":signInWithPassword?key=demo", {
@@ -35,20 +35,23 @@ async function createAccount() {
 
 async function run() {
   const [requester, first, second, outsider] = await Promise.all(Array.from({length: 4}, createAccount));
+  const publicDispatch = process.argv.includes("--public");
+  const unverified = publicDispatch ? await createAccount(false) : null;
   process.env.GUARDIAN_PILOT_UIDS = [requester, first].map(account => account.localId).join(",");
-  process.env.GUARDIAN_ADDITIONAL_PILOT_UIDS = second.localId;
-  process.env.GUARDIAN_PUBLIC_PILOT = "false";
+  process.env.GUARDIAN_ADDITIONAL_PILOT_UIDS = publicDispatch ? "" : second.localId;
+  process.env.GUARDIAN_PUBLIC_PILOT = String(publicDispatch);
   const {handle, startWorkers} = require("../standalone");
   const timer = startWorkers();
   const server = createServer(handle);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  async function checkHealth(inviteOnlyPilot) {
+  async function checkHealth(dispatchEnabled) {
     const response = await fetch(`${origin}/healthz`, {signal: AbortSignal.timeout(10000)});
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
-      service: "guardian-nearby-help", publicDispatch: false, inviteOnlyPilot,
+      service: "guardian-nearby-help", publicDispatch: publicDispatch && dispatchEnabled,
+      inviteOnlyPilot: !publicDispatch && dispatchEnabled,
     });
   }
   async function call(operation, account, data = {}, status = 200) {
@@ -66,10 +69,16 @@ async function run() {
     const point = {latitude: 19.076, longitude: 72.8777, accuracy: 20};
     const requestKey = randomUUID();
     await call("listNearbyHelp", null, {}, 401);
-    const invite = await call("listNearbyHelp", outsider, {}, 403);
-    assert.equal(invite.details.reason, "nearby-invite-required");
+    if (publicDispatch) {
+      assert.equal((await call("listNearbyHelp", outsider)).dispatchEnabled, true);
+      const denied = await call("requestNearbyHelp", unverified, {id: randomUUID(), ...point}, 403);
+      assert.equal(denied.details.reason, "nearby-verification-required");
+    } else {
+      const invite = await call("listNearbyHelp", outsider, {}, 403);
+      assert.equal(invite.details.reason, "nearby-invite-required");
+      await call("setHelperAvailability", outsider, {available: true, ...point}, 403);
+    }
     assert.equal((await call("listNearbyHelp", first)).dispatchEnabled, true);
-    await call("setHelperAvailability", outsider, {available: true, ...point}, 403);
     await call("setHelperAvailability", first, {available: true, ...point});
     const created = await call("requestNearbyHelp", requester, {id: requestKey, ...point});
     assert.equal(created.invitedCount, 1);
@@ -105,13 +114,14 @@ async function run() {
     await checkHealth(false);
     const paused = await call("setHelperAvailability", first, {available: true, ...point}, 400);
     assert.equal(paused.details.reason, "nearby-dispatch-paused");
-    await call("requestNearbyHelp", outsider, {id: randomUUID(), ...point}, 403);
+    await call("requestNearbyHelp", outsider, {id: randomUUID(), ...point}, publicDispatch ? 400 : 403);
     await call("requestNearbyHelp", requester, {id: randomUUID(), ...point}, 400);
     await call("closeNearbyHelp", requester, {id: requestKey});
     const inbox = await call("listNearbyHelp", first);
     assert.equal(inbox.dispatchEnabled, false);
     assert.deepEqual(inbox.requests, []);
     await call("setHelperAvailability", first, {available: false});
+    await call("setHelperAvailability", second, {available: false});
     const receipt = await call("requestAccountDeletion", requester, {
       confirm: true, expectedOwner: requester.localId,
     });

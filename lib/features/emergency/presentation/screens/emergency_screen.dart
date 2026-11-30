@@ -614,13 +614,8 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                     height: _isHolding ? 220 : 200,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: _isHolding
-                          ? Color.fromRGBO(
-                              AppColors.sos.r.toInt(),
-                              AppColors.sos.g.toInt(),
-                              AppColors.sos.b.toInt(),
-                              0.8)
-                          : AppColors.sos,
+                      color:
+                          _isHolding ? const Color(0xFF98313A) : AppColors.sos,
                       boxShadow: [
                         BoxShadow(
                           color: _isHolding ? AppColors.sos : AppColors.sosGlow,
@@ -747,19 +742,19 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: 6, vertical: 2),
                                         decoration: BoxDecoration(
-                                          color: Color.fromRGBO(
-                                              AppColors.primary.r.toInt(),
-                                              AppColors.primary.g.toInt(),
-                                              AppColors.primary.b.toInt(),
-                                              0.1),
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primaryContainer,
                                           borderRadius:
                                               BorderRadius.circular(4),
                                         ),
                                         child: Text(
                                           'Primary',
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                               fontSize: 10,
-                                              color: AppColors.primary),
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onPrimaryContainer),
                                         ),
                                       ),
                                     ],

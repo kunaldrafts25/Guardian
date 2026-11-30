@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +37,8 @@ def live_nearby_service(value, *, closed_pilot=False):
         return False
     endpoint = value.rstrip("/") + "/healthz"
     try:
-        with urlopen(endpoint, timeout=5) as response:
+        request = Request(endpoint, headers={"User-Agent": "Guardian-Release-Preflight/1.0"})
+        with urlopen(request, timeout=5) as response:
             if response.geturl() != endpoint:
                 return False
             health = json.loads(response.read(2048))

@@ -327,7 +327,7 @@ class MainBottomNavigation extends ConsumerWidget {
         NavigationDestination(
           icon: Icon(Icons.people_outline),
           selectedIcon: Icon(Icons.people),
-          label: 'Contacts',
+          label: 'Circle',
         ),
         NavigationDestination(
           icon: Icon(Icons.settings_outlined),

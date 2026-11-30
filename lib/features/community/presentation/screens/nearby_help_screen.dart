@@ -43,7 +43,7 @@ class _NearbyHelpAccountViewState
   late final AppLifecycleListener _lifecycle;
   Map<String, dynamic>? _data;
   NearbyHelpAvailability? _cachedAvailability;
-  bool _refreshFailed = false;
+  String? _refreshError;
   String? _actionError;
   String? _notice;
   bool _busy = false;
@@ -53,7 +53,8 @@ class _NearbyHelpAccountViewState
   bool get _ownsScreen =>
       mounted && FirebaseAuth.instance.currentUser?.uid == widget.uid;
   bool get _ready => !_busy;
-  bool get _fresh => _data != null && !_refreshFailed;
+  bool get _fresh => _data != null && _refreshError == null;
+  bool get _dispatchPaused => _data?['dispatchEnabled'] == false;
 
   @override
   void initState() {
@@ -110,6 +111,16 @@ class _NearbyHelpAccountViewState
   }
 
   String _message(Object error) => switch (error) {
+        FirebaseFunctionsException(
+          code: 'permission-denied',
+          details: {'reason': 'nearby-invite-required'},
+        ) =>
+          'Nearby Help is invite-only. Sign in with an invited pilot account.',
+        FirebaseFunctionsException(
+          code: 'permission-denied',
+          message: 'Nearby Help is available to invited pilot accounts.',
+        ) =>
+          'Nearby Help is invite-only. Sign in with an invited pilot account.',
         FirebaseFunctionsException(:final code, :final message) => switch (
               code) {
             'internal' ||
@@ -135,12 +146,12 @@ class _NearbyHelpAccountViewState
         setState(() {
           _data = data;
           _cachedAvailability = null;
-          _refreshFailed = false;
+          _refreshError = null;
         });
       }
-    } catch (_) {
+    } catch (error) {
       if (_ownsScreen && loadId == _loadId) {
-        setState(() => _refreshFailed = true);
+        setState(() => _refreshError = _message(error));
       }
     } finally {
       if (_ownsScreen && loadId == _loadId) {
@@ -213,7 +224,7 @@ class _NearbyHelpAccountViewState
           _cachedAvailability = null;
           if (available && !result.pushEnabled) {
             _notice =
-                'Push is unavailable. Keep this screen open and refresh to check for alerts.';
+                'Push alerts are unavailable. Check Guardian’s notification settings, or keep this screen open to see new requests.';
           }
         });
         _saveAvailability(_data!);
@@ -294,9 +305,10 @@ class _NearbyHelpAccountViewState
     final optOutNotice = optOuts.hasUnsaved
         ? 'Turning off availability is pending. Keep Guardian open while it retries.'
         : 'Turning off availability is pending. Firebase may still show you as available until it confirms the update.';
+    final refreshError = _refreshError;
     final refreshWarning = _data == null
-        ? 'Could not load Nearby Help. Try refreshing.'
-        : 'Showing the last confirmed update. Refresh to check current requests.';
+        ? refreshError
+        : '$refreshError Showing the last confirmed update.';
     final requests = ((_data?['requests'] as List?) ?? [])
         .cast<Map>()
         .where((item) =>
@@ -327,7 +339,7 @@ class _NearbyHelpAccountViewState
             onChanged: _ready &&
                     optOuts.isReady &&
                     !optOutPending &&
-                    (available || (_fresh && verified))
+                    (available || (_fresh && verified && !_dispatchPaused))
                 ? _toggle
                 : null,
           ),
@@ -385,7 +397,7 @@ class _NearbyHelpAccountViewState
             ),
           if (available)
             TextButton(
-              onPressed: _ready && _fresh && optOuts.isReady
+              onPressed: _ready && _fresh && !_dispatchPaused && optOuts.isReady
                   ? () => _toggle(true)
                   : null,
               child: const Text('Update location and renew availability'),
@@ -414,10 +426,13 @@ class _NearbyHelpAccountViewState
               child: const Text('Use another local number'),
             ),
           const SizedBox(height: 16),
-          if (_busy || (_data == null && !_refreshFailed))
+          if (_busy || (_data == null && refreshError == null))
             const LinearProgressIndicator(),
           if (_notice != null) Text(_notice!),
-          if (_refreshFailed)
+          if (_dispatchPaused)
+            const Text(
+                'Nearby Help dispatch is paused. You can still manage existing requests.'),
+          if (refreshError != null && refreshWarning != null)
             Semantics(
               container: true,
               liveRegion: true,
@@ -429,7 +444,7 @@ class _NearbyHelpAccountViewState
           if (_actionError != null)
             Text(_actionError!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          if (_fresh && !optOutPending && requests.isEmpty)
+          if (_fresh && !_dispatchPaused && !optOutPending && requests.isEmpty)
             Semantics(
               container: true,
               liveRegion: true,
