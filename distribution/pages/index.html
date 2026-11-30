@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#121116">
+  <meta name="theme-color" content="#f7f5ef">
   <meta name="description" content="Guardian is an Android personal safety app for asking nearby volunteers for help, preparing an SOS for trusted contacts, and checking in on the way home.">
   <meta property="og:title" content="Guardian · Personal safety for Android">
   <meta property="og:description" content="Ask nearby volunteers for help and choose who can see your exact location.">
   <meta property="og:image" content="https://kunaldrafts25.github.io/guardian-downloads/guardian-evening.jpg">
   <meta property="og:type" content="website">
   <link rel="canonical" href="https://kunaldrafts25.github.io/guardian-downloads/">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=fab37180dd">
   <title>Guardian · Personal safety for Android</title>
 </head>
 <body>
@@ -18,8 +18,8 @@
   <header class="site-header wrap">
     <a class="brand" href="./"><span class="shield" aria-hidden="true"></span>Guardian</a>
     <nav aria-label="Main">
-      <a href="#how-it-works">How it works</a><a href="#privacy">Location privacy</a>
-      <a href="#questions">FAQ</a><a class="nav-release" href="releases.html">Android release <span aria-hidden="true">↗</span></a>
+      <a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a>
+      <a href="support.html">Support</a><a class="nav-release" href="releases.html">Get Guardian <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
 
@@ -28,19 +28,26 @@
       <div class="hero-copy">
         <p class="eyebrow"><i aria-hidden="true"></i> Personal safety for Android</p>
         <h1 id="hero-title">Help is <em>closer.</em></h1>
-        <p class="intro">An SOS can reach your trusted contacts and ask nearby volunteers for help. You decide who gets the exact pin.</p>
+        <p class="intro">Send an SOS to ask nearby volunteers for help, prepare a text for someone you trust, or set a check-in for the way home.</p>
         <div class="actions">
-          <a class="button" href="releases.html">Android release status <span aria-hidden="true">↗</span></a>
+          <a class="button" href="releases.html">View Android release <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="#how-it-works">See how an SOS works <span aria-hidden="true">↓</span></a>
         </div>
-        <p class="availability"><i aria-hidden="true"></i> Public download pending the Nearby Help pilot</p>
+        <p class="availability"><i aria-hidden="true"></i> Nearby Help is live for invited testers</p>
       </div>
       <figure class="hero-image">
-        <img src="guardian-evening.jpg" alt="A woman checking her phone in a well-lit pedestrian walkway at dusk" fetchpriority="high">
-        <figcaption>
-          <span class="radar" aria-hidden="true"><i></i></span>
-          <span><strong>Approximate area first</strong><small>You choose who gets the exact pin</small></span>
-        </figcaption>
+        <img src="guardian-evening.jpg" alt="A woman checking her phone in a well-lit pedestrian walkway at dusk" width="1672" height="941" fetchpriority="high">
+        <div class="phone" aria-hidden="true">
+          <div class="phone-screen">
+            <div class="phone-brand"><span class="shield"></span>Guardian</div>
+            <div class="phone-heading">Hi there</div>
+            <div class="phone-circle">Trusted Circle</div>
+            <div class="phone-emergency"><span>SOS</span><small>Hold for countdown</small></div>
+            <div class="phone-action">Nearby Help <span>›</span></div>
+            <div class="phone-action">Safety check-in <span>›</span></div>
+          </div>
+        </div>
+        <figcaption>Illustration of the Guardian Home screen</figcaption>
       </figure>
     </section>
 
@@ -51,8 +58,8 @@
 
     <section class="section wrap" id="how-it-works" aria-labelledby="flow-title">
       <div class="section-head">
-        <div><p class="eyebrow">Nearby Help</p><h2 id="flow-title">From SOS to someone nearby</h2></div>
-        <p>Tap through the steps to see what the requester, volunteers, and trusted contacts can do.</p>
+        <div><p class="eyebrow">Nearby Help</p><h2 id="flow-title">How an SOS reaches nearby help</h2></div>
+        <p>See what happens at each step, from starting the countdown to closing a request.</p>
       </div>
       <div class="walkthrough">
         <div class="steps">
@@ -78,7 +85,7 @@
             <span class="coverage-ring ring-outer"></span><span class="coverage-ring ring-inner"></span>
             <span class="coverage-dot main-dot"></span><span class="coverage-dot helper-one"></span><span class="coverage-dot helper-two"></span>
             <span class="coverage-label main-label">Approximate area</span>
-            <span class="coverage-label helper-label">Available helper</span>
+            <span class="coverage-label helper-label">Opted-in helper</span>
           </div>
           <figcaption>
             <span><strong>800 m</strong>Matching radius</span>
@@ -130,7 +137,7 @@
     <section class="section wrap faq" id="questions" aria-labelledby="faq-title">
       <div><p class="eyebrow">Frequently asked questions</p><h2 id="faq-title">Before you get started</h2><p>Need help with permissions, checking in, or installing a build?</p><a class="text-link" href="support.html">Open the support guide <span aria-hidden="true">↗</span></a></div>
       <div class="faq-list">
-        <details><summary>Can I download Guardian now?<span class="toggle" aria-hidden="true"></span></summary><p>The public APK is pending the live Nearby Help pilot and real-phone checks. The <a href="releases.html">Android releases page</a> is where the official download will appear.</p></details>
+        <details><summary>Can I download Guardian now?<span class="toggle" aria-hidden="true"></span></summary><p>Nearby Help is live for invited testers. The public APK will appear on the <a href="releases.html">Android releases page</a> after phone testing.</p></details>
         <details><summary>Do I need a Google Play account?<span class="toggle" aria-hidden="true"></span></summary><p>The first release is planned as a direct Android download from this site via GitHub Releases. Check the <a href="releases.html#compatibility">compatibility and installation guide</a> before installing.</p></details>
         <details><summary>Will Guardian be free?<span class="toggle" aria-hidden="true"></span></summary><p>The first Android release is planned as a free download. Your mobile provider’s usual call, text, or data charges may still apply.</p></details>
         <details><summary>What happens if there’s no internet?<span class="toggle" aria-hidden="true"></span></summary><p>The emergency dialer remains accessible. Calls and texts still depend on your phone and network. Nearby Help needs internet access and location. If you close a request offline, Guardian queues closure until it reconnects.</p></details>
@@ -142,7 +149,7 @@
     </section>
 
     <section class="closing wrap" aria-labelledby="release-title">
-      <div><p class="eyebrow">Android direct download</p><h2 id="release-title">Know when Guardian is ready.</h2><p>See release status, installation and update instructions in one place.</p></div>
+      <div><p class="eyebrow">Android direct download</p><h2 id="release-title">Get ready to install Guardian.</h2><p>Check pilot availability, Android compatibility, and how to install or update the app.</p></div>
       <a class="button" href="releases.html">View Android releases <span aria-hidden="true">↗</span></a>
     </section>
   </main>

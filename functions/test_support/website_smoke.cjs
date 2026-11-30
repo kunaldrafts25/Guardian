@@ -47,6 +47,11 @@ async function run() {
         }
         assert.equal(await page.locator('a[href$=".apk"]').count(), 0);
         if (pageName === "") {
+          assert.ok(await page.getByText("Nearby Help is live for invited testers", {exact:true}).isVisible());
+          assert.ok(await page.getByRole("link", {name:"View Android release", exact:true}).isVisible());
+          const preview = await page.locator(".hero-image .phone").boundingBox();
+          const hero = await page.locator(".hero-image").boundingBox();
+          assert.ok(preview && hero && preview.y >= hero.y && preview.y + preview.height <= hero.y + hero.height, `App preview clipped at ${width}px`);
           await page.getByRole("link", {name:"See how an SOS works"}).click();
           await page.locator("summary").filter({hasText:"Ask nearby volunteers"}).focus();
           await page.keyboard.press("Enter");
@@ -61,6 +66,9 @@ async function run() {
             await page.goto(address.href, {waitUntil:"networkidle"});
             await page.screenshot({path:path.join(process.env.GUARDIAN_SITE_SCREENSHOTS, "guardian-full-" + width + ".png"), fullPage:true});
           }
+        }
+        if (pageName === "releases.html") {
+          assert.ok(await page.getByText("Invite-only pilot active", {exact:true}).isVisible());
         }
       }
       assert.deepEqual(failedAssets, []);
