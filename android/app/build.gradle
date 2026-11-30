@@ -47,6 +47,14 @@ android {
     compileSdk = 36
     ndkVersion = "27.0.12077973"
 
+    packaging {
+        jniLibs {
+            // Flutter has no 32-bit x86 release engine. A transitive JNI
+            // library alone must not make the APK advertise that ABI.
+            excludes += ['lib/x86/**']
+        }
+    }
+
     compileOptions {
         // Enable core library desugaring for flutter_local_notifications
         coreLibraryDesugaringEnabled true

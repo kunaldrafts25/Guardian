@@ -161,11 +161,21 @@ jobs:
       - name: Verify the QA APK and generate checksums
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify build/app/outputs/flutter-apk/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 build/app/outputs/flutter-apk/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions build/app/outputs/flutter-apk/app-debug.apk > build/android-permissions.txt
           if grep -F 'android.permission.SEND_SMS' build/android-permissions.txt; then
             echo 'Direct-download APK must omit automatic SMS permission' >&2
             exit 1
           fi
+          python3 - <<'PY'
+          from zipfile import ZipFile
+
+          with ZipFile('build/app/outputs/flutter-apk/app-debug.apk') as apk:
+              libraries = {name for name in apk.namelist() if name.startswith('lib/') and name.endswith('.so')}
+              for abi in {name.split('/')[1] for name in libraries}:
+                  if f'lib/{abi}/libflutter.so' not in libraries:
+                      raise SystemExit(f'APK advertises {abi} without a Flutter engine')
+          PY
           sha256sum build/app/outputs/flutter-apk/app-debug.apk \
             build/app/outputs/bundle/release/app-release.aab > build/guardian-qa-sha256.txt
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
