@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/kunaldrafts25/Guardian/actions/workflows/flutter_ci.yml"><img alt="Guardian CI" src="https://github.com/kunaldrafts25/Guardian/actions/workflows/flutter_ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/kunaldrafts25/Guardian/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/kunaldrafts25/Guardian?include_prereleases&amp;label=preview"></a>
+  <a href="https://github.com/kunaldrafts25/Guardian/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/kunaldrafts25/Guardian?label=release"></a>
   <a href="pubspec.yaml"><img alt="Flutter client" src="https://img.shields.io/badge/Flutter-3.32.6-02569B?logo=flutter&amp;logoColor=white"></a>
   <a href="firebase.spark.json"><img alt="Firebase backend" src="https://img.shields.io/badge/Firebase-backend-FFCA28?logo=firebase&amp;logoColor=black"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6D4AFF"></a>
