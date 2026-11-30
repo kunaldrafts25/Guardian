@@ -169,7 +169,7 @@ docker load --input guardian-backend-2.0.0-preview.2-linux-amd64.tar.gz
 You can also build and start the image locally from the checked-out source.
 
 ~~~sh
-docker build --file functions/Dockerfile --tag guardian-backend:local functions
+docker build --file functions/Dockerfile --tag guardian-backend:local .
 docker run --rm --read-only --cap-drop ALL \
   --security-opt no-new-privileges \
   --env GCLOUD_PROJECT=demo-guardian \

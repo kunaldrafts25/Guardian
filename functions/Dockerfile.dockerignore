@@ -1,0 +1,12 @@
+**
+!functions/
+!functions/Dockerfile
+!functions/package.json
+!functions/package-lock.json
+!functions/account_deletion.js
+!functions/google_maps.js
+!functions/index.js
+!functions/nearby_push.js
+!functions/nearby_safety.js
+!functions/push_targets.js
+!functions/standalone.js

@@ -2,7 +2,12 @@ name: Guardian backend package
 
 on:
   push:
+    branches: [main]
     tags: ['v*.*.*', 'v*.*.*-*']
+    paths:
+      - 'functions/**'
+      - 'hostless.yaml'
+      - '.github/workflows/backend_package.yml'
 
 permissions:
   contents: read
@@ -28,13 +33,16 @@ jobs:
           persist-credentials: false
       - name: Build the versioned OCI image
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          tag="ci-${GITHUB_SHA:0:12}"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          fi
           echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
           docker build --pull \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$tag" \
-            --tag "$IMAGE:$tag" --file functions/Dockerfile functions
+            --tag "$IMAGE:$tag" --file functions/Dockerfile .
       - name: Verify the container starts with dispatch closed
         run: |
           port=18085
@@ -51,6 +59,7 @@ jobs:
             "http://127.0.0.1:$port/v1/requestNearbyHelp")"
           test "$result" = 401
       - name: Publish the verified image
+        if: github.ref_type == 'tag'
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
@@ -59,9 +68,11 @@ jobs:
           docker push "$IMAGE:$IMAGE_TAG"
           docker image inspect --format '{{ index .RepoDigests 0 }}' "$IMAGE:$IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
       - name: Export the exact image for offline installation
+        if: github.ref_type == 'tag'
         run: |
           docker save "$IMAGE:$IMAGE_TAG" | gzip -n > "guardian-backend-$IMAGE_TAG-linux-amd64.tar.gz"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: github.ref_type == 'tag'
         with:
           name: guardian-backend-release-image
           path: guardian-backend-*-linux-amd64.tar.gz

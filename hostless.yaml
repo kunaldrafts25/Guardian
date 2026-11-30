@@ -1,6 +1,6 @@
 working_directory: functions
-build_context_directory: functions
-dockerfile_path: Dockerfile
+build_context_directory: /
+dockerfile_path: functions/Dockerfile
 build:
   system: docker
 scaling:

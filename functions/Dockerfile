@@ -6,9 +6,9 @@ LABEL org.opencontainers.image.source="https://github.com/kunaldrafts25/Guardian
 
 ENV NODE_ENV=production
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY functions/package.json functions/package-lock.json ./
 RUN npm ci --omit=dev --engine-strict --ignore-scripts && npm cache clean --force
-COPY account_deletion.js google_maps.js index.js nearby_push.js nearby_safety.js push_targets.js standalone.js ./
+COPY functions/account_deletion.js functions/google_maps.js functions/index.js functions/nearby_push.js functions/nearby_safety.js functions/push_targets.js functions/standalone.js ./
 
 USER node
 EXPOSE 8085
