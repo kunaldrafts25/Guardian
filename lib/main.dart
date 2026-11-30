@@ -100,7 +100,12 @@ Future<void> _startGuardian() async {
   try {
     await initializeFirebase().timeout(const Duration(seconds: 10));
   } catch (error) {
-    Logger.error('Firebase configuration failed', error);
+    final reason = switch (error) {
+      FirebaseException(:final code) => code,
+      PlatformException(:final code) => code,
+      _ => error.runtimeType,
+    };
+    debugPrint('Guardian Firebase startup failed ($reason).');
     rethrow;
   }
 
