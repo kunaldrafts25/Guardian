@@ -35,7 +35,8 @@ async function createAccount() {
 
 async function run() {
   const [requester, first, second, outsider] = await Promise.all(Array.from({length: 4}, createAccount));
-  process.env.GUARDIAN_PILOT_UIDS = [requester, first, second].map(account => account.localId).join(",");
+  process.env.GUARDIAN_PILOT_UIDS = [requester, first].map(account => account.localId).join(",");
+  process.env.GUARDIAN_ADDITIONAL_PILOT_UIDS = second.localId;
   process.env.GUARDIAN_PUBLIC_PILOT = "false";
   const {handle, startWorkers} = require("../standalone");
   const timer = startWorkers();
@@ -58,13 +59,16 @@ async function run() {
     });
     const payload = await response.json();
     assert.equal(response.status, status, JSON.stringify(payload));
-    return payload.result;
+    return status < 400 ? payload.result : payload.error;
   }
   try {
     await checkHealth(true);
     const point = {latitude: 19.076, longitude: 72.8777, accuracy: 20};
     const requestKey = randomUUID();
     await call("listNearbyHelp", null, {}, 401);
+    const invite = await call("listNearbyHelp", outsider, {}, 403);
+    assert.equal(invite.details.reason, "nearby-invite-required");
+    assert.equal((await call("listNearbyHelp", first)).dispatchEnabled, true);
     await call("setHelperAvailability", outsider, {available: true, ...point}, 403);
     await call("setHelperAvailability", first, {available: true, ...point});
     const created = await call("requestNearbyHelp", requester, {id: requestKey, ...point});
@@ -99,10 +103,15 @@ async function run() {
     assert.deepEqual(await call("acceptNearbyHelp", first, pin), {meetingPoint: "Main library entrance"});
     process.env.GUARDIAN_PAUSE_DISPATCH = "true";
     await checkHealth(false);
+    const paused = await call("setHelperAvailability", first, {available: true, ...point}, 400);
+    assert.equal(paused.details.reason, "nearby-dispatch-paused");
     await call("requestNearbyHelp", outsider, {id: randomUUID(), ...point}, 403);
     await call("requestNearbyHelp", requester, {id: randomUUID(), ...point}, 400);
     await call("closeNearbyHelp", requester, {id: requestKey});
-    assert.deepEqual((await call("listNearbyHelp", first)).requests, []);
+    const inbox = await call("listNearbyHelp", first);
+    assert.equal(inbox.dispatchEnabled, false);
+    assert.deepEqual(inbox.requests, []);
+    await call("setHelperAvailability", first, {available: false});
     const receipt = await call("requestAccountDeletion", requester, {
       confirm: true, expectedOwner: requester.localId,
     });

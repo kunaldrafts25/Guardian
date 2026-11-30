@@ -11,7 +11,10 @@ const operations = new Set([
   "acceptNearbyHelp", "setNearbyPinSharing", "submitNearbyConcern", "closeNearbyHelp",
   "requestAccountDeletion",
 ]);
-const pilot = new Set((process.env.GUARDIAN_PILOT_UIDS ?? "").split(",").map(uid => uid.trim()).filter(Boolean));
+const pilot = new Set([
+  process.env.GUARDIAN_PILOT_UIDS ?? "",
+  process.env.GUARDIAN_ADDITIONAL_PILOT_UIDS ?? "",
+].flatMap(value => value.split(",").map(uid => uid.trim()).filter(Boolean)));
 const publicPilot = process.env.GUARDIAN_PUBLIC_PILOT === "true";
 const enforceAppCheck = process.env.GUARDIAN_ENFORCE_APP_CHECK === "true";
 const quotas = new Map();
@@ -43,8 +46,8 @@ function fail(response, code, status, message, details) {
 }
 
 async function handle(request, response) {
+  const dispatchEnabled = process.env.GUARDIAN_PAUSE_DISPATCH !== "true";
   if (request.method === "GET" && request.url === "/healthz") {
-    const dispatchEnabled = process.env.GUARDIAN_PAUSE_DISPATCH !== "true";
     return send(response, 200, {
       service: "guardian-nearby-help",
       publicDispatch: publicPilot && dispatchEnabled,
@@ -67,7 +70,8 @@ async function handle(request, response) {
   }
   const memberRequired = !["requestAccountDeletion", "closeNearbyHelp", "setHelperAvailability"].includes(name);
   if (memberRequired && !publicPilot && !pilot.has(token.uid)) {
-    return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.");
+    return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
+      {reason: "nearby-invite-required"});
   }
   const now = Date.now();
   for (const [uid, quota] of quotas) {
@@ -84,7 +88,8 @@ async function handle(request, response) {
     return fail(response, 400, "INVALID_ARGUMENT", "Send a callable data object under 8 KB.");
   }
   if (name === "setHelperAvailability" && body.data.available !== false && !publicPilot && !pilot.has(token.uid)) {
-    return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.");
+    return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
+      {reason: "nearby-invite-required"});
   }
   let app;
   if (enforceAppCheck && !["requestAccountDeletion", "closeNearbyHelp"].includes(name)) {
@@ -95,8 +100,14 @@ async function handle(request, response) {
     }
   }
   try {
+    if (name === "setHelperAvailability" && body.data.available === true && !dispatchEnabled) {
+      return fail(response, 400, "FAILED_PRECONDITION", "Nearby Help dispatch is paused.",
+        {reason: "nearby-dispatch-paused"});
+    }
     const result = await endpoints[name].run({auth: {uid: token.uid, token}, app, data: body.data});
-    return send(response, 200, {result});
+    return send(response, 200, {
+      result: name === "listNearbyHelp" ? {...result, dispatchEnabled} : result,
+    });
   } catch (error) {
     const code = error.httpErrorCode;
     if (code) return fail(response, code.status, code.canonicalName, error.message, error.details);
