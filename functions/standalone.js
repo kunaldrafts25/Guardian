@@ -44,9 +44,11 @@ function fail(response, code, status, message, details) {
 
 async function handle(request, response) {
   if (request.method === "GET" && request.url === "/healthz") {
+    const dispatchEnabled = process.env.GUARDIAN_PAUSE_DISPATCH !== "true";
     return send(response, 200, {
       service: "guardian-nearby-help",
-      publicDispatch: publicPilot && process.env.GUARDIAN_PAUSE_DISPATCH !== "true",
+      publicDispatch: publicPilot && dispatchEnabled,
+      inviteOnlyPilot: !publicPilot && pilot.size > 0 && dispatchEnabled,
     });
   }
   const name = request.url?.match(/^\/v1\/([a-zA-Z]+)$/)?.[1];
@@ -156,7 +158,7 @@ function startWorkers() {
 
 if (require.main === module) {
   const {values} = parseArgs({options: {
-    port: {type: "string", default: "8085"},
+    port: {type: "string", default: process.env.PORT || "8085"},
     host: {type: "string", default: "127.0.0.1"},
   }});
   const port = Number(values.port);

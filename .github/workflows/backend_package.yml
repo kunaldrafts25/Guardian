@@ -37,17 +37,18 @@ jobs:
             --tag "$IMAGE:$tag" --file functions/Dockerfile functions
       - name: Verify the container starts with dispatch closed
         run: |
+          port=18085
           docker run -d --name guardian-package --read-only --cap-drop ALL \
             --security-opt no-new-privileges --env GCLOUD_PROJECT=demo-guardian \
-            --publish 127.0.0.1:8085:8085 "$IMAGE:$IMAGE_TAG"
+            --env "PORT=$port" --publish "127.0.0.1:$port:$port" "$IMAGE:$IMAGE_TAG"
           trap 'status=$?; if ((status != 0)); then docker logs guardian-package >&2; fi; docker rm -f guardian-package >/dev/null' EXIT
           health="$(curl --silent --show-error --fail --max-time 3 \
             --retry 12 --retry-all-errors --retry-delay 1 --retry-max-time 20 \
-            http://127.0.0.1:8085/healthz)"
-          jq -e '.service == "guardian-nearby-help" and .publicDispatch == false' <<< "$health"
+            "http://127.0.0.1:$port/healthz")"
+          jq -e '.service == "guardian-nearby-help" and .publicDispatch == false and .inviteOnlyPilot == false' <<< "$health"
           result="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --header 'Content-Type: application/json' --data '{"data":{}}' \
-            http://127.0.0.1:8085/v1/requestNearbyHelp)"
+            "http://127.0.0.1:$port/v1/requestNearbyHelp")"
           test "$result" = 401
       - name: Publish the verified image
         env:

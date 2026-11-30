@@ -29,7 +29,7 @@ def configured(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def public_nearby_service(value):
+def live_nearby_service(value, *, closed_pilot=False):
     if not public_https_url(value):
         return False
     url = urlparse(value)
@@ -41,8 +41,11 @@ def public_nearby_service(value):
             if response.geturl() != endpoint:
                 return False
             health = json.loads(response.read(2048))
-        return (isinstance(health, dict) and health.get("service") == "guardian-nearby-help"
-                and health.get("publicDispatch") is True)
+        if not isinstance(health, dict) or health.get("service") != "guardian-nearby-help":
+            return False
+        if closed_pilot:
+            return health.get("publicDispatch") is False and health.get("inviteOnlyPilot") is True
+        return health.get("publicDispatch") is True
     except (OSError, ValueError):
         return False
 
@@ -113,11 +116,15 @@ def main():
     parser.add_argument("--config", type=Path, default=ROOT / "guardian.config.json")
     parser.add_argument("--direct-download", action="store_true",
                         help="Check the signed Android APK configuration for direct distribution.")
+    parser.add_argument("--closed-pilot", action="store_true",
+                        help="Require an active invite-only service for a private direct-download APK.")
     parser.add_argument("--sms-approved", action="store_true",
                         help="Confirm Play approval for the automatic SMS variant.")
     args = parser.parse_args()
     if args.direct_download and args.target != "android":
         parser.error("Direct download supports Android only.")
+    if args.closed_pilot and not args.direct_download:
+        parser.error("Closed pilot requires --direct-download.")
     try:
         config = json.loads(args.config.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -142,8 +149,9 @@ def main():
                      "GUARDIAN_RECAPTCHA_SITE_KEY"]
     if args.target == "android":
         if args.direct_download:
-            if not public_nearby_service(config.get("GUARDIAN_BACKEND_URL", "")):
-                missing.append("GUARDIAN_BACKEND_URL for the live HTTPS service with public dispatch enabled")
+            if not live_nearby_service(config.get("GUARDIAN_BACKEND_URL", ""), closed_pilot=args.closed_pilot):
+                mode = "an active invite-only pilot" if args.closed_pilot else "public dispatch enabled"
+                missing.append(f"GUARDIAN_BACKEND_URL for the live HTTPS service with {mode}")
             if not enabled(config, "GUARDIAN_DIRECT_DOWNLOAD"):
                 missing.append("GUARDIAN_DIRECT_DOWNLOAD enabled")
             if enabled(config, "GUARDIAN_ANDROID_AUTOMATIC_SMS"):
@@ -202,10 +210,14 @@ def main():
         missing.append("GUARDIAN_ENABLE_APP_CHECK enabled after platform registration")
 
     if missing:
-        parser.exit(1, "\n".join(["Public release configuration is incomplete."] + [
+        build = "Closed pilot" if args.closed_pilot else "Public release"
+        parser.exit(1, "\n".join([f"{build} configuration is incomplete."] + [
             f"- {item}" for item in missing
         ]) + "\n")
-    print(f"Local {args.target} release inputs are present. Run the staging and device checks before publishing.")
+    if args.closed_pilot:
+        print("Local Android pilot inputs are present. Distribute the APK only to invited testers.")
+    else:
+        print(f"Local {args.target} release inputs are present. Run the staging and device checks before publishing.")
 
 
 if __name__ == "__main__":

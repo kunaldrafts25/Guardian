@@ -42,9 +42,16 @@ async function run() {
   const server = createServer(handle);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const base = `http://127.0.0.1:${server.address().port}/v1/`;
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  async function checkHealth(inviteOnlyPilot) {
+    const response = await fetch(`${origin}/healthz`, {signal: AbortSignal.timeout(10000)});
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      service: "guardian-nearby-help", publicDispatch: false, inviteOnlyPilot,
+    });
+  }
   async function call(operation, account, data = {}, status = 200) {
-    const response = await fetch(base + operation, {
+    const response = await fetch(`${origin}/v1/${operation}`, {
       method: "POST", headers: {"Content-Type": "application/json",
         ...(account && {Authorization: "Bearer " + account.idToken})},
       body: JSON.stringify({data}), signal: AbortSignal.timeout(10000),
@@ -54,6 +61,7 @@ async function run() {
     return payload.result;
   }
   try {
+    await checkHealth(true);
     const point = {latitude: 19.076, longitude: 72.8777, accuracy: 20};
     const requestKey = randomUUID();
     await call("listNearbyHelp", null, {}, 401);
@@ -90,6 +98,7 @@ async function run() {
     });
     assert.deepEqual(await call("acceptNearbyHelp", first, pin), {meetingPoint: "Main library entrance"});
     process.env.GUARDIAN_PAUSE_DISPATCH = "true";
+    await checkHealth(false);
     await call("requestNearbyHelp", outsider, {id: randomUUID(), ...point}, 403);
     await call("requestNearbyHelp", requester, {id: randomUUID(), ...point}, 400);
     await call("closeNearbyHelp", requester, {id: requestKey});

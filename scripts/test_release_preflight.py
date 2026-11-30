@@ -14,7 +14,7 @@ from release_preflight import (
     has_android_web_oauth,
     ios_oauth_pair_matches,
     public_https_url,
-    public_nearby_service,
+    live_nearby_service,
     read_assignments,
 )
 
@@ -26,12 +26,27 @@ class ReleasePreflightTest(unittest.TestCase):
             response = fetch.return_value.__enter__.return_value
             response.geturl.return_value = origin + "/healthz"
             response.read.return_value = b'{"service":"guardian-nearby-help","publicDispatch":true}'
-            self.assertTrue(public_nearby_service(origin))
+            self.assertTrue(live_nearby_service(origin))
             response.read.return_value = b'{"service":"guardian-nearby-help","publicDispatch":false}'
-            self.assertFalse(public_nearby_service(origin))
+            self.assertFalse(live_nearby_service(origin))
             response.geturl.return_value = "https://another.example/healthz"
-            self.assertFalse(public_nearby_service(origin))
-            self.assertFalse(public_nearby_service(origin + "/v1"))
+            response.read.return_value = b'{"service":"guardian-nearby-help","publicDispatch":true}'
+            self.assertFalse(live_nearby_service(origin))
+            self.assertFalse(live_nearby_service(origin + "/v1"))
+
+    def test_closed_pilot_requires_active_invite_only_dispatch(self):
+        origin = "https://nearby.guardian.org"
+        with patch("release_preflight.urlopen") as fetch:
+            response = fetch.return_value.__enter__.return_value
+            response.geturl.return_value = origin + "/healthz"
+            health = {"service": "guardian-nearby-help"}
+            for public, invited, accepted in ((False, True, True), (True, False, False), (False, False, False)):
+                with self.subTest(public=public, invited=invited):
+                    response.read.return_value = json.dumps({
+                        **health, "publicDispatch": public, "inviteOnlyPilot": invited,
+                    }).encode()
+                    self.assertEqual(live_nearby_service(origin, closed_pilot=True), accepted)
+                    self.assertEqual(live_nearby_service(origin), public)
 
     def test_flags_match_flutter_defines(self):
         for value in (True, "true"):

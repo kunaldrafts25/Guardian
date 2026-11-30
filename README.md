@@ -178,6 +178,14 @@ docker run --rm --read-only --cap-drop ALL \
 
 In another terminal, `curl http://127.0.0.1:8085/healthz` checks process readiness and reports the public dispatch flag. Use the Spark emulator smoke test for an end-to-end Firebase check. The package workflow builds, verifies, and publishes versions from Git tags. [Package workflow](https://github.com/kunaldrafts25/Guardian/actions/workflows/backend_package.yml) · [GitHub Packages](https://github.com/kunaldrafts25/Guardian/packages)
 
+### Hostless pilot
+
+[hostless.yaml](hostless.yaml) builds the `functions` container and configures a single replica with an HTTP health check at `/healthz`. Guardian listens on the platform-assigned `PORT`. Firebase Authentication, Firestore and Cloud Messaging continue to use `guardian-70059`.
+
+Set `GCLOUD_PROJECT=guardian-70059`, `GUARDIAN_PUBLIC_PILOT=false` and `GUARDIAN_PILOT_UIDS` to the comma-separated Firebase UIDs of the invited test accounts. Set `GUARDIAN_FIREBASE_SERVICE_ACCOUNT_JSON` as a private runtime secret using a dedicated service identity with the Firebase permissions needed by the backend. Keep service credentials out of source, the container image, and the APK.
+
+Before sharing a pilot APK, check that the HTTPS endpoint reports `publicDispatch: false` and `inviteOnlyPilot: true`, rejects SOS requests without a Firebase token, and accepts a controlled SOS from an invited account. Check push delivery and closure after an idle interval and a restart. Set the verified HTTPS origin as `GUARDIAN_BACKEND_URL` in the private Android build config and run `python scripts/release_preflight.py android --direct-download --closed-pilot`.
+
 ## Verification
 
 The [CI workflow](.github/workflows/flutter_ci.yml) runs against `main` and pull requests:

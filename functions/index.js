@@ -1,5 +1,5 @@
 const {createHash, randomUUID} = require("node:crypto");
-const {initializeApp} = require("firebase-admin/app");
+const {cert, initializeApp} = require("firebase-admin/app");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {getMessaging} = require("firebase-admin/messaging");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
@@ -10,10 +10,23 @@ const {deliverNearbyPush} = require("./nearby_push");
 const {requestAccountDeletion, processAccountDeletion, requireOpenAccount} = require("./account_deletion");
 const {applyConcern, blockRef, excludedPeers, participantRef, withoutBlocked} = require("./nearby_safety");
 
-initializeApp();
+const standalone = process.env.GUARDIAN_STANDALONE === "true";
+const serviceAccount = standalone && process.env.GUARDIAN_FIREBASE_SERVICE_ACCOUNT_JSON;
+if (serviceAccount) {
+  try {
+    const account = JSON.parse(serviceAccount);
+    if (!process.env.GCLOUD_PROJECT || account.project_id !== process.env.GCLOUD_PROJECT) {
+      throw new Error();
+    }
+    initializeApp({projectId: account.project_id, credential: cert(account)});
+  } catch {
+    throw new Error("Set valid Guardian Firebase credentials that match GCLOUD_PROJECT.");
+  }
+} else {
+  initializeApp();
+}
 exports.requestAccountDeletion = requestAccountDeletion;
 exports.processAccountDeletion = processAccountDeletion;
-const standalone = process.env.GUARDIAN_STANDALONE === "true";
 const db = standalone ? getFirestore() : getFirestore("community");
 const helpers = db.collection("communityHelpers");
 const installations = db.collection("communityInstallations");
