@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/guardian_launcher_background"
+        android:pathData="M24,2 H84 A22,22 0,0 1,106 24 V84 A22,22 0,0 1,84 106 H24 A22,22 0,0 1,2 84 V24 A22,22 0,0 1,24 2 Z" />
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="1.25" android:scaleY="1.25">
+        <path
+            android:fillColor="#F7F5EF"
+            android:pathData="M54,27 C60,31 70,35 78,36 L78,52 C78,65 69,75 54,81 C39,75 30,65 30,52 L30,36 C38,35 48,31 54,27 Z M50,41 V49 H42 V57 H50 V65 H58 V57 H66 V49 H58 V41 Z" />
+    </group>
+</vector>

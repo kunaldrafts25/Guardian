@@ -70,9 +70,9 @@ async function run() {
         if (pageName === "releases.html") {
           assert.ok(await page.getByText("Public Android release", {exact:true}).isVisible());
           assert.equal(await page.getByRole("link", {name:"Download signed APK", exact:true}).getAttribute("href"),
-            "https://github.com/kunaldrafts25/Guardian/releases/download/v2.1.0/Guardian-2.1.0-build4.apk");
+            "https://github.com/kunaldrafts25/Guardian/releases/download/v2.1.1/Guardian-2.1.1-build5.apk");
           assert.equal(await page.getByRole("link", {name:"SHA-256 checksum", exact:true}).getAttribute("href"),
-            "https://github.com/kunaldrafts25/Guardian/releases/download/v2.1.0/Guardian-2.1.0-build4.sha256");
+            "https://github.com/kunaldrafts25/Guardian/releases/download/v2.1.1/Guardian-2.1.1-build5.sha256");
         }
       }
       assert.deepEqual(failedAssets, []);
