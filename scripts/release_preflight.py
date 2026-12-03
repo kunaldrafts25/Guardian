@@ -1,6 +1,7 @@
 """Check local inputs before building a public Guardian artifact."""
 
 import argparse
+from http.client import HTTPException
 import ipaddress
 import json
 from pathlib import Path
@@ -9,7 +10,8 @@ import re
 import shutil
 import subprocess
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +20,30 @@ PROJECT_NUMBER = "530178096868"
 ANDROID_PACKAGE = "com.company.guardian"
 ANDROID_APP_ID = "1:530178096868:android:b704b50d73adde892f36f1"
 SIGNING_FIELDS = ("storeFile", "storePassword", "keyAlias", "keyPassword")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+open_release_url = build_opener(NoRedirect()).open
+
+
+def release_json(endpoint, expected_status, *, data=None):
+    request = Request(endpoint, data=data, headers={
+        "User-Agent": "Guardian-Release-Preflight/1.0",
+        "Accept": "application/json",
+        **({"Content-Type": "application/json"} if data is not None else {}),
+    })
+    try:
+        response = open_release_url(request, timeout=5)
+    except HTTPError as error:
+        response = error
+    with response:
+        if response.getcode() != expected_status or response.geturl() != endpoint:
+            return None
+        return json.loads(response.read(2048))
 
 
 def enabled(config, key):
@@ -35,19 +61,25 @@ def live_nearby_service(value, *, closed_pilot=False):
     url = urlparse(value)
     if url.path not in ("", "/") or url.query or url.fragment:
         return False
-    endpoint = value.rstrip("/") + "/healthz"
+    origin = value.rstrip("/")
     try:
-        request = Request(endpoint, headers={"User-Agent": "Guardian-Release-Preflight/1.0"})
-        with urlopen(request, timeout=5) as response:
-            if response.geturl() != endpoint:
-                return False
-            health = json.loads(response.read(2048))
-        if not isinstance(health, dict) or health.get("service") != "guardian-nearby-help":
+        health = release_json(origin + "/healthz", 200)
+        if (not isinstance(health, dict) or health.get("service") != "guardian-nearby-help"
+                or type(health.get("circleProtocol")) is not int
+                or health["circleProtocol"] != 1 or health.get("publicDispatch") is not False
+                or health.get("inviteOnlyPilot") is not closed_pilot):
             return False
-        if closed_pilot:
-            return health.get("publicDispatch") is False and health.get("inviteOnlyPilot") is True
-        return health.get("publicDispatch") is True
-    except (OSError, ValueError):
+        for route, data in (
+            ("circle", b'{"data":{"action":"list"}}'),
+            ("staffedPlaces", b'{"data":{"action":"directory"}}'),
+            ("listNearbyHelp", b'{"data":{}}'),
+        ):
+            result = release_json(origin + "/v1/" + route, 401, data=data)
+            error = result.get("error") if isinstance(result, dict) else None
+            if not isinstance(error, dict) or error.get("status") != "UNAUTHENTICATED":
+                return False
+        return True
+    except (OSError, ValueError, HTTPException):
         return False
 
 
@@ -151,8 +183,8 @@ def main():
     if args.target == "android":
         if args.direct_download:
             if not live_nearby_service(config.get("GUARDIAN_BACKEND_URL", ""), closed_pilot=args.closed_pilot):
-                mode = "an active invite-only pilot" if args.closed_pilot else "public dispatch enabled"
-                missing.append(f"GUARDIAN_BACKEND_URL for the live HTTPS service with {mode}")
+                mode = "an active invite-only staffed pilot" if args.closed_pilot else "staffed dispatch disabled"
+                missing.append(f"GUARDIAN_BACKEND_URL for the live Circle v1 HTTPS service with {mode} and protected API routes")
             if not enabled(config, "GUARDIAN_DIRECT_DOWNLOAD"):
                 missing.append("GUARDIAN_DIRECT_DOWNLOAD enabled")
             if enabled(config, "GUARDIAN_ANDROID_AUTOMATIC_SMS"):

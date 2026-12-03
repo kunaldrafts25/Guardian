@@ -21,6 +21,8 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Paint the emergency fallback before starting platform and Firebase work.
+  final startup = Completer<void>();
 
   unawaited(SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
@@ -30,12 +32,15 @@ void main() {
   }));
 
   runApp(GuardianStartup(
-    startup: _startGuardian(),
+    startup: startup.future,
     retryStartup: _startGuardian,
     readyApp: const ProviderScope(child: GuardianApp()),
     openDialer: (number) =>
         SosService.instance.callEmergencyServices(number: number),
   ));
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    startup.complete(_startGuardian());
+  });
 }
 
 class GuardianStartup extends StatefulWidget {

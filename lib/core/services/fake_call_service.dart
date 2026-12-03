@@ -6,7 +6,9 @@
  */
 
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:guardian/core/utils/logger.dart';
 
 /// Fake caller preset
@@ -32,6 +34,8 @@ class FakeCaller {
 /// Fake Call Service
 class FakeCallService {
   FakeCallService._();
+
+  static const _ringtone = MethodChannel('com.guardian/simulated_call');
 
   static Timer? _delayTimer;
   static bool _isCallActive = false;
@@ -64,6 +68,17 @@ class FakeCallService {
   static void endCall() {
     _isCallActive = false;
     Logger.info('📞 Fake call ended');
+  }
+
+  static Future<void> setRinging(bool ringing) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _ringtone.invokeMethod<Object?>(
+        ringing ? 'startRinging' : 'stopRinging',
+      );
+    } on Exception {
+      // The call screen stays usable when native audio is unavailable.
+    }
   }
 
   /// Check if call is active

@@ -22,7 +22,7 @@ class ContactsScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Guardian Circle'),
+        title: const Text('Emergency contacts'),
         actions: [
           if (contacts.isNotEmpty)
             IconButton(

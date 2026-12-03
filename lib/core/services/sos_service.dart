@@ -15,11 +15,13 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:guardian/core/services/circle_service.dart';
 import 'package:guardian/core/services/nearby_help_service.dart';
 import 'package:guardian/core/services/nearby_help_request_cache.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:guardian/core/models/user_model.dart';
 import 'package:guardian/core/utils/logger.dart';
@@ -29,6 +31,7 @@ import 'package:url_launcher/url_launcher.dart';
 // Method channel to native SmsManager (automatic SMS — no user tap)
 const MethodChannel _smsChannel = MethodChannel('com.guardian/sms');
 const MethodChannel _serviceChannel = MethodChannel('com.guardian/service');
+const MethodChannel _emergencyChannel = MethodChannel('com.guardian/emergency');
 
 /// SOS trigger source
 enum SosTriggerSource {
@@ -87,6 +90,8 @@ class ContactAlertStatus {
   }
 }
 
+enum CircleSosStatus { sending, open, locationShared, expired, unconfirmed }
+
 enum NearbyHelpStatus {
   unavailable,
   sending,
@@ -110,6 +115,7 @@ class SosAlert {
   final List<ContactAlertStatus> contactStatuses;
   final String? customMessage;
   final NearbyHelpStatus nearbyHelp;
+  final CircleSosStatus? circleSos;
 
   const SosAlert({
     required this.id,
@@ -122,6 +128,7 @@ class SosAlert {
     this.contactStatuses = const [],
     this.customMessage,
     this.nearbyHelp = NearbyHelpStatus.unavailable,
+    this.circleSos,
   });
 
   SosAlert copyWith({
@@ -131,6 +138,7 @@ class SosAlert {
     Position? currentLocation,
     List<ContactAlertStatus>? contactStatuses,
     NearbyHelpStatus? nearbyHelp,
+    CircleSosStatus? circleSos,
   }) {
     return SosAlert(
       id: id,
@@ -143,6 +151,7 @@ class SosAlert {
       contactStatuses: contactStatuses ?? this.contactStatuses,
       customMessage: customMessage,
       nearbyHelp: nearbyHelp ?? this.nearbyHelp,
+      circleSos: circleSos ?? this.circleSos,
     );
   }
 
@@ -181,6 +190,9 @@ class SosService {
   bool _nearbyAttempted = false;
   Timer? _nearbyRetryTimer;
   Future<List<ContactAlertStatus>>? _pendingContactSends;
+  Future<bool>? _circleSosDispatch;
+  Timer? _circleExpiryTimer;
+  bool _sharingCircleFix = false;
   DateTime? _nearbyDispatchStartedAt;
   SosAlert? get activeAlert => _activeAlert;
   static bool get supportsAutomaticSms =>
@@ -281,12 +293,15 @@ class SosService {
       startedAt: startedAt,
       customMessage: customMessage,
       contactStatuses: contactStatuses,
-      nearbyHelp: userId == null
+      nearbyHelp: userId == null || GuardianBackend.directDownload
           ? NearbyHelpStatus.unavailable
           : NearbyHelpStatus.sending,
     );
     _notifyAlertListeners();
     if (!isCurrent()) return null;
+    if (userId != null && GuardianBackend.directDownload) {
+      _circleSosDispatch = _openCircleSos(userId, alertId, isCurrent);
+    }
 
     Position? position;
     Position? freshPosition;
@@ -343,7 +358,7 @@ class SosService {
     }
     if (!isCurrent()) return null;
 
-    if (userId != null) {
+    if (userId != null && !GuardianBackend.directDownload) {
       if (freshPosition != null) {
         unawaited(_requestNearbyHelp(_activeAlert!, freshPosition));
       } else {
@@ -398,6 +413,96 @@ class SosService {
         '✅ SOS Alert active. ${_activeAlert!.notifiedCount}/${recipients.length} contact sends confirmed');
 
     return _activeAlert;
+  }
+
+  Future<bool> _openCircleSos(
+      String owner, String id, bool Function() isCurrent) async {
+    var attempted = false;
+    try {
+      final pair = await CircleService.sosContact(owner);
+      if (pair == null || !isCurrent()) return false;
+      attempted = true;
+      _setCircleSos(id, CircleSosStatus.sending);
+      final response = await CircleService.call(owner, 'create', {
+        'id': id,
+        'kind': 'sos',
+        'minutes': 15,
+        'quiet': 'any',
+        'primary': pair,
+      });
+      if (!isCurrent()) return attempted;
+      if (response['state'] != 'open' || response['kind'] != 'sos') {
+        _setCircleSos(id, CircleSosStatus.unconfirmed);
+        return attempted;
+      }
+      final expiresAt = response['expiresAt'];
+      if (expiresAt is! int) {
+        _setCircleSos(id, CircleSosStatus.unconfirmed);
+        return attempted;
+      }
+      final remaining = Duration(
+        milliseconds: expiresAt - DateTime.now().millisecondsSinceEpoch,
+      );
+      if (remaining <= Duration.zero) {
+        _setCircleSos(id, CircleSosStatus.expired);
+        return attempted;
+      }
+      _circleExpiryTimer = Timer(
+        remaining,
+        () => _setCircleSos(id, CircleSosStatus.expired),
+      );
+      _setCircleSos(id, CircleSosStatus.open);
+      final position = _activeAlert?.currentLocation;
+      if (position != null) _shareCircleFix(id, position);
+    } catch (_) {
+      if (isCurrent()) _setCircleSos(id, CircleSosStatus.unconfirmed);
+    }
+    return attempted;
+  }
+
+  void _setCircleSos(String id, CircleSosStatus status) {
+    final alert = _activeAlert;
+    if (alert == null || alert.id != id || !_ownsActiveAlert(alert)) return;
+    _activeAlert = alert.copyWith(circleSos: status);
+    _notifyAlertListeners();
+  }
+
+  void _shareCircleFix(String id, Position position) {
+    final owner = _activeUserId;
+    final alert = _activeAlert;
+    final age = DateTime.now().difference(position.timestamp);
+    if (owner == null ||
+        alert == null ||
+        alert.id != id ||
+        !_ownsActiveAlert(alert) ||
+        alert.circleSos != CircleSosStatus.open ||
+        _sharingCircleFix ||
+        position.accuracy <= 0 ||
+        position.accuracy > 200 ||
+        age > const Duration(minutes: 2) ||
+        age < const Duration(seconds: -10)) return;
+    _sharingCircleFix = true;
+    unawaited(() async {
+      try {
+        final response = await CircleService.call(owner, 'attachSosFix', {
+          'id': id,
+          'privateFix': {
+            'latitude': position.latitude,
+            'longitude': position.longitude,
+            'accuracy': position.accuracy,
+            'time': position.timestamp.millisecondsSinceEpoch,
+          },
+        });
+        if (response['shared'] == true &&
+            _activeAlert?.circleSos == CircleSosStatus.open) {
+          _setCircleSos(id, CircleSosStatus.locationShared);
+        }
+      } catch (_) {
+        // The next fresh fix or a manual location refresh can retry.
+      } finally {
+        if (_activeAlert?.id == id) _sharingCircleFix = false;
+      }
+    }());
   }
 
   void _setNearbyStatus(String id, NearbyHelpStatus status) {
@@ -707,6 +812,7 @@ class SosService {
       currentLocation: position,
     );
     _notifyAlertListeners();
+    _shareCircleFix(id, position);
     return true;
   }
 
@@ -728,13 +834,17 @@ class SosService {
     Logger.info('✅ User marked as safe');
 
     final pending = _pendingContactSends;
+    final circleDispatch = _circleSosDispatch;
     final attemptedNearby = _nearbyAttempted;
     final owner = _activeUserId;
     final name = userName ?? _activeUserName;
     final stoppedBeforeDispatch = alert.status == SosAlertStatus.sending &&
         pending == null &&
-        !attemptedNearby;
+        !attemptedNearby &&
+        alert.circleSos == null;
     _nearbyRetryTimer?.cancel();
+    _circleExpiryTimer?.cancel();
+    _circleExpiryTimer = null;
     final stopped = alert.copyWith(
       status: stoppedBeforeDispatch
           ? SosAlertStatus.cancelled
@@ -745,12 +855,19 @@ class SosService {
     _notifyAlertListeners();
     _stopLocationTracking();
 
+    if (owner != null && circleDispatch != null) {
+      unawaited(circleDispatch.then((attempted) async {
+        if (attempted) await CircleService.closeSos(owner, alert.id);
+      }));
+    }
     if (attemptedNearby && owner != null) {
       await closeNearby(owner, alert.id);
     }
     final results = pending != null ? await pending : alert.contactStatuses;
     if (_activeAlert?.id != alert.id) return;
     _activeAlert = null;
+    _circleSosDispatch = null;
+    _sharingCircleFix = false;
     _pendingContactSends = null;
 
     if (stoppedBeforeDispatch) return;
@@ -805,15 +922,31 @@ class SosService {
     }
   }
 
-  /// Call emergency services
+  /// Open the system dialer with the number filled in.
+  static Future<bool> openAndroidSosSettings() async {
+    try {
+      return await _emergencyChannel.invokeMethod<bool>('openSafetySettings') ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<bool> callEmergencyServices({required String number}) async {
     final target = ValidationUtils.normalizeEmergencyNumber(number);
     if (target == null) return false;
     try {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        return await _emergencyChannel
+                .invokeMethod<bool>('openDialer', {'number': target}) ??
+            false;
+      }
       return await launchUrl(Uri(scheme: 'tel', path: target),
           webOnlyWindowName: '_self');
-    } catch (error) {
-      Logger.warning('Could not open the phone dialer: $error');
+    } on Exception catch (error) {
+      Logger.warning('Could not open the phone dialer: ${error.runtimeType}');
       return false;
     }
   }
@@ -909,9 +1042,13 @@ class SosService {
     _triggerGeneration++;
     _nearbyRetryTimer?.cancel();
     _nearbyRetryTimer = null;
+    _circleExpiryTimer?.cancel();
+    _circleExpiryTimer = null;
     _stopLocationTracking();
     _activeAlert = null;
     _pendingContactSends = null;
+    _circleSosDispatch = null;
+    _sharingCircleFix = false;
     _activeUserId = null;
     _activeUserName = 'Guardian';
     _nearbyAttempted = false;

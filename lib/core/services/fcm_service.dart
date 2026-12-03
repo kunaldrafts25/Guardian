@@ -34,22 +34,56 @@ class FcmService {
   static Future<void> initialize(
     VoidCallback onNearbyHelp, {
     VoidCallback? onForegroundWebAlert,
+    VoidCallback? onCircle,
   }) async {
     if (_ready || !_supported) return;
     _ready = true;
     final localSetup = kIsWeb
         ? Future<bool>.value(false)
-        : _initializeLocalNotifications(onNearbyHelp);
+        : _initializeLocalNotifications(onNearbyHelp, onCircle);
+    bool forCircle(RemoteMessage message) {
+      final owner = FirebaseAuth.instance.currentUser?.uid;
+      return owner != null &&
+          message.data['type'] == 'circle' &&
+          message.data['owner'] == owner;
+    }
+
     try {
       if (!kIsWeb) {
         FirebaseMessaging.onMessageOpenedApp.listen((message) {
           if (message.data['type'] == 'nearby_help') onNearbyHelp();
+          if (forCircle(message)) onCircle?.call();
         });
       }
       FirebaseMessaging.onMessage.listen((message) async {
         final expiresAt =
             int.tryParse(message.data['expiresAt']?.toString() ?? '');
         final owner = FirebaseAuth.instance.currentUser?.uid;
+        if (forCircle(message) && !kIsWeb) {
+          try {
+            if (await localSetup &&
+                FirebaseAuth.instance.currentUser?.uid == owner) {
+              await _notifications.show(
+                message.messageId.hashCode,
+                'Guardian',
+                'Open Guardian for a private update.',
+                const NotificationDetails(
+                  android: AndroidNotificationDetails(
+                    'guardian_circle',
+                    'Private Circle updates',
+                    visibility: NotificationVisibility.private,
+                  ),
+                  iOS: DarwinNotificationDetails(),
+                  macOS: DarwinNotificationDetails(),
+                ),
+                payload: 'circle:$owner',
+              );
+            }
+          } catch (_) {
+            Logger.warning('Could not display a Circle update.');
+          }
+          return;
+        }
         if (message.data['type'] != 'nearby_help' ||
             (expiresAt != null &&
                 expiresAt <= DateTime.now().millisecondsSinceEpoch) ||
@@ -91,6 +125,7 @@ class FcmService {
       if (!kIsWeb) {
         final initial = await FirebaseMessaging.instance.getInitialMessage();
         if (initial?.data['type'] == 'nearby_help') onNearbyHelp();
+        if (initial != null && forCircle(initial)) onCircle?.call();
       }
     } catch (e) {
       Logger.warning('Could not initialize Firebase Messaging: $e');
@@ -99,7 +134,13 @@ class FcmService {
   }
 
   static Future<bool> _initializeLocalNotifications(
-      VoidCallback onNearbyHelp) async {
+      VoidCallback onNearbyHelp, VoidCallback? onCircle) async {
+    void open(String? payload) {
+      if (payload == 'nearby_help') onNearbyHelp();
+      final owner = FirebaseAuth.instance.currentUser?.uid;
+      if (owner != null && payload == 'circle:$owner') onCircle?.call();
+    }
+
     try {
       await _notifications.initialize(
         const InitializationSettings(
@@ -116,17 +157,23 @@ class FcmService {
           ),
         ),
         onDidReceiveNotificationResponse: (response) {
-          if (response.payload == 'nearby_help') onNearbyHelp();
+          open(response.payload);
         },
       );
       await _notifications
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>()
           ?.createNotificationChannel(_channel);
+      await _notifications
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>()
+          ?.createNotificationChannel(
+            const AndroidNotificationChannel(
+                'guardian_circle', 'Private Circle updates'),
+          );
       final launch = await _notifications.getNotificationAppLaunchDetails();
-      if (launch?.didNotificationLaunchApp == true &&
-          launch?.notificationResponse?.payload == 'nearby_help') {
-        onNearbyHelp();
+      if (launch?.didNotificationLaunchApp == true) {
+        open(launch?.notificationResponse?.payload);
       }
       return true;
     } catch (e) {

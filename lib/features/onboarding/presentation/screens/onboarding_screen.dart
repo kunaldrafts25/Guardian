@@ -1,15 +1,9 @@
-/*
- * Guardian 2.0 - Women's Safety App
- * © 2025 All Rights Reserved - Kunal Singh
- *
- * Onboarding Screen
- */
-
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
+import 'package:guardian/app/routes.dart';
+import 'package:guardian/core/widgets/privacy_policy_link.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../../../../app/routes.dart';
-import '../../../../app/theme/app_theme.dart';
 
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
@@ -19,180 +13,264 @@ class OnboardingScreen extends StatefulWidget {
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
-  final PageController _pageController = PageController();
-  int _currentPage = 0;
+  static const _steps = ['Get started', 'Nearby Help', 'Safety and privacy'];
+  int _step = 0;
+  bool _acknowledged = false;
+  bool _saving = false;
 
-  final List<OnboardingPage> _pages = [
-    OnboardingPage(
-      title: 'Stay Safe',
-      description:
-          'Open the emergency dialer or start an SOS. Guardian shows which contact messages your phone can confirm.',
-      icon: Icons.shield,
-      color: AppColors.primary,
-    ),
-    OnboardingPage(
-      title: 'Community Protection',
-      description:
-          'With a connection and a recent location, you can ask opted-in volunteers nearby for help.',
-      icon: Icons.people,
-      color: AppColors.secondary,
-    ),
-    OnboardingPage(
-      title: 'Privacy First',
-      description:
-          'Choose when to share your location. Review monitoring and location controls in Settings.',
-      icon: Icons.lock,
-      color: AppColors.success,
-    ),
-  ];
-
-  void _nextPage() {
-    if (_currentPage < _pages.length - 1) {
-      _pageController.nextPage(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
-      );
-    } else {
-      _completeOnboarding();
-    }
-  }
+  bool get _lastStep => _step == _steps.length - 1;
 
   Future<void> _completeOnboarding() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('onboarding_complete', true);
-    if (mounted) {
-      context.go(Routes.login);
+    if (!_acknowledged || _saving) return;
+    setState(() => _saving = true);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!await preferences.setBool('onboarding_complete', true)) {
+        throw StateError('Could not save onboarding');
+      }
+      if (mounted) context.go(Routes.login);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not finish setup. Try again.')),
+      );
     }
-  }
-
-  @override
-  void dispose() {
-    _pageController.dispose();
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final copy = switch (_step) {
+      0 => (
+          'Feel more prepared',
+          'Set up the people and tools you want to reach in an emergency.',
+        ),
+      1 => (
+          'Ask someone nearby for help',
+          'Nearby Help is available during approved staffed pilots.',
+        ),
+      _ => (
+          'Know what Guardian can do',
+          'Review how to reach help, what affects delivery, and when location is shared.',
+        ),
+    };
+
     return Scaffold(
-      body: SafeArea(
-        child: Column(
+      appBar: AppBar(
+        leading: _step == 0
+            ? null
+            : IconButton(
+                tooltip: 'Back',
+                onPressed: _saving ? null : () => setState(() => _step--),
+                icon: const BackButtonIcon(),
+              ),
+        automaticallyImplyLeading: false,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            // Skip Button
-            Align(
-              alignment: Alignment.topRight,
-              child: TextButton(
-                onPressed: _completeOnboarding,
-                child: const Text('Skip'),
-              ),
-            ),
-
-            // Page View
-            Expanded(
-              child: PageView.builder(
-                controller: _pageController,
-                onPageChanged: (index) => setState(() => _currentPage = index),
-                itemCount: _pages.length,
-                itemBuilder: (context, index) {
-                  final page = _pages[index];
-                  return Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(32),
-                          decoration: BoxDecoration(
-                            color: page.color.withOpacity(0.1),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            page.icon,
-                            size: 80,
-                            color: page.color,
-                          ),
-                        ),
-                        const SizedBox(height: 48),
-                        Text(
-                          page.title,
-                          style: Theme.of(context)
-                              .textTheme
-                              .headlineMedium
-                              ?.copyWith(
-                                fontWeight: FontWeight.bold,
-                              ),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          page.description,
-                          style:
-                              Theme.of(context).textTheme.bodyLarge?.copyWith(
-                                    color: Colors.grey,
-                                  ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-
-            // Page Indicator
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(_pages.length, (index) {
-                return Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  width: _currentPage == index ? 24 : 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _currentPage == index
-                        ? AppColors.primary
-                        : Colors.grey[300],
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                );
-              }),
-            ),
-
+            SvgPicture.asset('assets/icons/app_icon.svg',
+                width: 30, height: 30),
+            const SizedBox(width: 8),
+            const Flexible(child: Text('Guardian')),
+          ],
+        ),
+        actions: [
+          if (!_lastStep)
             TextButton(
-              onPressed: () => context.push(Routes.emergency),
-              child: const Text('Open emergency tools'),
+              onPressed: () => setState(() => _step = _steps.length - 1),
+              child: const Text('Safety limits'),
             ),
-
-            // Next/Get Started Button
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _nextPage,
-                  child: Text(
-                    _currentPage == _pages.length - 1 ? 'Get Started' : 'Next',
+        ],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: ListView(
+            key: ValueKey(_step),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                      child: Text('Step ${_step + 1} of ${_steps.length}')),
+                  Expanded(
+                    child: Text(
+                      _steps[_step],
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.labelLarge,
+                    ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: (_step + 1) / _steps.length,
+                  minHeight: 6,
+                  semanticsLabel: 'Onboarding progress',
                 ),
               ),
+              const SizedBox(height: 26),
+              Text(copy.$1, style: theme.textTheme.headlineMedium),
+              const SizedBox(height: 10),
+              Text(
+                copy.$2,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 20),
+              if (_step == 0) ...const [
+                _SafetyCard(
+                  icon: Icons.people_outline,
+                  title: 'Trusted Circle',
+                  detail:
+                      'Save people you trust and prepare an SOS text when you need to reach them.',
+                ),
+                _SafetyCard(
+                  icon: Icons.timer_outlined,
+                  title: 'Safety check-in',
+                  detail: 'Set a timer and check in when you arrive.',
+                ),
+              ],
+              if (_step == 1) ...const [
+                _SafetyCard(
+                  icon: Icons.volunteer_activism_outlined,
+                  title: 'Approved responders',
+                  detail:
+                      'Responders can accept during an active partner shift. Use Circle or the emergency dialer when nobody responds.',
+                ),
+                _SafetyCard(
+                  icon: Icons.location_on_outlined,
+                  title: 'Approximate area',
+                  detail:
+                      'Nearby responders can see only the approximate area of your request.',
+                ),
+              ],
+              if (_lastStep) ...[
+                const _SafetyCard(
+                  icon: Icons.call_outlined,
+                  title: 'Call emergency services directly',
+                  detail:
+                      'Use the emergency dialer when you need police, fire, or medical help.',
+                ),
+                const _SafetyCard(
+                  icon: Icons.signal_cellular_alt,
+                  title: 'Delivery depends on your device and connection',
+                  detail:
+                      'Nearby Help needs internet and location access. Calls and texts depend on your carrier and require a working phone.',
+                ),
+                const _SafetyCard(
+                  icon: Icons.lock_outline,
+                  title: 'You control location sharing',
+                  detail:
+                      'You can include one current location in a private request for your chosen Circle contact.',
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: _acknowledged,
+                  onChanged: _saving
+                      ? null
+                      : (value) =>
+                          setState(() => _acknowledged = value ?? false),
+                  title: const Text('I understand how Guardian works'),
+                ),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: PrivacyPolicyLink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton(
+                    onPressed: _lastStep
+                        ? (_acknowledged && !_saving
+                            ? _completeOnboarding
+                            : null)
+                        : () => setState(() => _step++),
+                    child: Text(
+                      _saving
+                          ? 'Saving…'
+                          : _lastStep
+                              ? 'Continue to sign in'
+                              : 'Continue',
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => context.push(Routes.emergency),
+                    icon: Icon(Icons.emergency_outlined, color: colors.error),
+                    label: const Text('Open emergency tools'),
+                  ),
+                ],
+              ),
             ),
-
-            const SizedBox(height: 32),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-class OnboardingPage {
-  final String title;
-  final String description;
-  final IconData icon;
-  final Color color;
-
-  OnboardingPage({
-    required this.title,
-    required this.description,
+class _SafetyCard extends StatelessWidget {
+  const _SafetyCard({
     required this.icon,
-    required this.color,
+    required this.title,
+    required this.detail,
   });
+
+  final IconData icon;
+  final String title;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CircleAvatar(
+              backgroundColor: colors.primaryContainer,
+              foregroundColor: colors.onPrimaryContainer,
+              child: Icon(icon, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 4),
+                  Text(detail,
+                      style: TextStyle(color: colors.onSurfaceVariant)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

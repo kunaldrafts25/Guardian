@@ -6,11 +6,15 @@
  */
 
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:guardian/app/routes.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
+import 'package:guardian/core/widgets/emergency_number_picker.dart';
 import 'package:guardian/core/providers/sos_trigger_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:guardian/app/theme/app_theme.dart';
 import 'package:guardian/core/services/fake_call_service.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/providers/check_in_provider.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
 import 'package:guardian/features/fakecall/presentation/screens/fake_call_screen.dart';
@@ -21,6 +25,8 @@ class QuickActionsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final checkInState = ref.watch(checkInProvider);
+    final number = ref.watch(
+        sosSettingsProvider.select((settings) => settings.emergencyNumber));
 
     return Scaffold(
       appBar: AppBar(
@@ -31,6 +37,18 @@ class QuickActionsScreen extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            EmergencyDialerButton(savedNumber: number),
+            ListTile(
+              leading: const Icon(Icons.timer_outlined),
+              title: const Text('Safety Trip'),
+              onTap: () => context.push('${Routes.circle}?kind=trip'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.fact_check_outlined),
+              title: const Text('Practice alert'),
+              onTap: () => context.push('${Routes.circle}?kind=practice'),
+            ),
+            const SizedBox(height: 16),
             // Active check-in banner
             if (checkInState.isActive) ...[
               _buildCheckInBanner(context, ref, checkInState),
@@ -66,7 +84,8 @@ class QuickActionsScreen extends ConsumerWidget {
               children: [_buildFakeCallSection(context)],
             ),
 
-            if (SosTriggerNotifier.supportsSensorTriggers) ...[
+            if (!GuardianBackend.directDownload &&
+                SosTriggerNotifier.supportsSensorTriggers) ...[
               const SizedBox(height: 32),
               _buildShakeSection(ref),
             ],

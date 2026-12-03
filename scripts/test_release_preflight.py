@@ -1,8 +1,12 @@
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from release_preflight import (
     ANDROID_APP_ID,
@@ -16,37 +20,108 @@ from release_preflight import (
     public_https_url,
     live_nearby_service,
     read_assignments,
+    release_json,
 )
 
 
+def reply(url, status, data):
+    return HTTPError(url, status, "", {}, BytesIO(json.dumps(data).encode()))
+
+
+def release_responses(origin, health, *, health_url=None, protected=None):
+    def respond(request, timeout):
+        if request.full_url == origin + "/healthz":
+            return reply(health_url or request.full_url, 200, health)
+        assert request.get_method() == "POST"
+        assert request.get_header("Authorization") is None
+        assert request.data == {
+            "/circle": b'{"data":{"action":"list"}}',
+            "/staffedPlaces": b'{"data":{"action":"directory"}}',
+            "/listNearbyHelp": b'{"data":{}}',
+        }["/" + request.full_url.rsplit("/", 1)[1]]
+        status, body = (protected or {}).get(request.full_url, (
+            401, {"error": {"status": "UNAUTHENTICATED"}},
+        ))
+        response = reply(request.full_url, status, body)
+        if status >= 300:
+            raise response
+        return response
+    return respond
+
+
 class ReleasePreflightTest(unittest.TestCase):
-    def test_direct_release_requires_public_dispatch_with_no_health_redirect(self):
+    def test_direct_release_requires_circle_and_disabled_dispatch_without_redirect(self):
         origin = "https://nearby.guardian.org"
-        with patch("release_preflight.urlopen") as fetch:
-            response = fetch.return_value.__enter__.return_value
-            response.geturl.return_value = origin + "/healthz"
-            response.read.return_value = b'{"service":"guardian-nearby-help","publicDispatch":true}'
-            self.assertTrue(live_nearby_service(origin))
-            response.read.return_value = b'{"service":"guardian-nearby-help","publicDispatch":false}'
+        required = {"service": "guardian-nearby-help", "circleProtocol": 1,
+                    "publicDispatch": False, "inviteOnlyPilot": False}
+        with patch("release_preflight.open_release_url") as fetch:
+            fetch.side_effect = release_responses(origin, {**required, "publicDispatch": True})
             self.assertFalse(live_nearby_service(origin))
-            response.geturl.return_value = "https://another.example/healthz"
-            response.read.return_value = b'{"service":"guardian-nearby-help","publicDispatch":true}'
+            fetch.side_effect = release_responses(origin, {**required, "circleProtocol": True})
+            self.assertFalse(live_nearby_service(origin))
+            fetch.side_effect = release_responses(origin, required)
+            self.assertTrue(live_nearby_service(origin))
+            fetch.side_effect = release_responses(origin, required, health_url="https://another.example/healthz")
             self.assertFalse(live_nearby_service(origin))
             self.assertFalse(live_nearby_service(origin + "/v1"))
 
     def test_closed_pilot_requires_active_invite_only_dispatch(self):
         origin = "https://nearby.guardian.org"
-        with patch("release_preflight.urlopen") as fetch:
-            response = fetch.return_value.__enter__.return_value
-            response.geturl.return_value = origin + "/healthz"
-            health = {"service": "guardian-nearby-help"}
+        with patch("release_preflight.open_release_url") as fetch:
+            health = {"service": "guardian-nearby-help", "circleProtocol": 1}
             for public, invited, accepted in ((False, True, True), (True, False, False), (False, False, False)):
                 with self.subTest(public=public, invited=invited):
-                    response.read.return_value = json.dumps({
+                    fetch.side_effect = release_responses(origin, {
                         **health, "publicDispatch": public, "inviteOnlyPilot": invited,
-                    }).encode()
+                    })
                     self.assertEqual(live_nearby_service(origin, closed_pilot=True), accepted)
-                    self.assertEqual(live_nearby_service(origin), public)
+                    self.assertEqual(live_nearby_service(origin), not public and not invited)
+
+    def test_release_probe_requires_guardian_authentication_on_each_route(self):
+        origin = "https://nearby.guardian.org"
+        health = {"service": "guardian-nearby-help", "circleProtocol": 1,
+                  "publicDispatch": False, "inviteOnlyPilot": False}
+        with patch("release_preflight.open_release_url") as fetch:
+            fetch.side_effect = release_responses(origin, health)
+            self.assertTrue(live_nearby_service(origin))
+            self.assertEqual(
+                [call.args[0].full_url for call in fetch.call_args_list],
+                [origin + route for route in ("/healthz", "/v1/circle", "/v1/staffedPlaces", "/v1/listNearbyHelp")],
+            )
+            for route, status, body in (
+                ("circle", 200, {"result": []}),
+                ("staffedPlaces", 401, {"error": {"status": "other"}}),
+                ("listNearbyHelp", 302, {}),
+            ):
+                with self.subTest(route=route, status=status):
+                    fetch.side_effect = release_responses(origin, health, protected={
+                        origin + "/v1/" + route: (status, body),
+                    })
+                    self.assertFalse(live_nearby_service(origin))
+
+    def test_release_url_does_not_follow_redirects(self):
+        paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/redirected")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                self.assertIsNone(release_json(origin + "/healthz", 200))
+                self.assertEqual(paths, ["/healthz"])
+            finally:
+                server.shutdown()
+                worker.join()
 
     def test_flags_match_flutter_defines(self):
         for value in (True, "true"):

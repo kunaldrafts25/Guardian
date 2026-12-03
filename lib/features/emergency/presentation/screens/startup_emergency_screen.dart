@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
 import 'package:guardian/core/widgets/emergency_number_picker.dart';
+import 'offline_help_card.dart';
 
 class StartupEmergencyScreen extends StatefulWidget {
   const StartupEmergencyScreen({
@@ -65,6 +66,12 @@ class _StartupEmergencyScreenState extends State<StartupEmergencyScreen> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (number.isEmpty)
+                      FilledButton.icon(
+                        onPressed: () => _dial(indiaEmergencyNumber),
+                        icon: const Icon(Icons.call),
+                        label: const Text('Call 112 (India)'),
+                      ),
                     FilledButton.icon(
                       onPressed: () => _dial(number),
                       icon: const Icon(Icons.call),
@@ -84,6 +91,18 @@ class _StartupEmergencyScreenState extends State<StartupEmergencyScreen> {
                 onPressed: widget.onRetry,
                 child: const Text('Retry startup'),
               ),
+            TextButton(
+              onPressed: () async {
+                final onActive = widget.onDialerActive;
+                onActive?.call(true);
+                try {
+                  await openOfflineHelpCard(context);
+                } finally {
+                  onActive?.call(false);
+                }
+              },
+              child: const Text('Show this screen for help'),
+            ),
           ],
         ),
       ),

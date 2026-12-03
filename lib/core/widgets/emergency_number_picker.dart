@@ -1,9 +1,38 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/utils/validation_utils.dart';
 
-String emergencyCallLabel(String number) => number.isEmpty
-    ? 'Call emergency services'
-    : 'Call emergency services ($number)';
+const indiaEmergencyNumber = '112';
+
+class EmergencyDialerButton extends StatelessWidget {
+  const EmergencyDialerButton({super.key, required this.savedNumber});
+
+  final String savedNumber;
+
+  @override
+  Widget build(BuildContext context) {
+    final number = savedNumber.isEmpty ? indiaEmergencyNumber : savedNumber;
+    return OutlinedButton.icon(
+      onPressed: () => dialLocalEmergencyNumber(
+        context,
+        savedNumber: number,
+        openDialer: (target) =>
+            SosService.instance.callEmergencyServices(number: target),
+      ),
+      icon: const Icon(Icons.call_outlined),
+      label: Text(savedNumber.isEmpty
+          ? 'Call 112 (India)'
+          : emergencyCallLabel(number)),
+    );
+  }
+}
+
+String emergencyCallLabel(String number) => switch (number) {
+      '' => 'Call emergency services',
+      indiaEmergencyNumber => 'Call 112',
+      _ => 'Call emergency services ($number)',
+    };
 
 Future<String?> pickEmergencyNumber(BuildContext context,
         {String confirmLabel = 'Use number'}) =>
@@ -28,6 +57,17 @@ Future<void> dialLocalEmergencyNumber(
         title: const Text('Open your phone app'),
         content: SelectableText('Dial $number using your phone.'),
         actions: [
+          TextButton(
+            onPressed: () async {
+              try {
+                await Clipboard.setData(ClipboardData(text: number));
+                if (context.mounted) Navigator.pop(context);
+              } on PlatformException {
+                // The number remains selectable if the clipboard is unavailable.
+              }
+            },
+            child: const Text('Copy number'),
+          ),
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Done'),

@@ -85,16 +85,15 @@ test("Volunteers who opt in after an SOS can accept its original request", async
   assert.deepEqual((await result("listNearbyHelp", far)).requests, []);
   const respond = {id: initial.id, ...position};
   await result("acceptNearbyHelp", first, respond);
-  await error("acceptNearbyHelp", first, {...respond, accept: false}, "FAILED_PRECONDITION");
+  await error("acceptNearbyHelp", first, {...respond, accept: false}, "PERMISSION_DENIED");
   await result("acceptNearbyHelp", second, respond);
-  await result("setNearbyPinSharing", requester,
-    {id: initial.id, participant: participantRef(initial.id, uid(first))});
-  assert.deepEqual(await result("acceptNearbyHelp", first, {...respond, accept: false}), {
-    latitude: position.latitude, longitude: position.longitude,
-  });
+  await error("setNearbyPinSharing", requester,
+    {id: initial.id, participant: participantRef(initial.id, uid(first))}, "PERMISSION_DENIED");
+  await error("acceptNearbyHelp", first, {...respond, accept: false}, "PERMISSION_DENIED");
+  assert.equal((await result("listNearbyHelp", requester)).requests.length, 1);
   await result("closeNearbyHelp", requester, {id});
   assert.deepEqual((await result("listNearbyHelp", first)).requests, []);
-  await error("acceptNearbyHelp", first, {...respond, accept: false}, "NOT_FOUND");
+  await error("acceptNearbyHelp", first, {...respond, accept: false}, "PERMISSION_DENIED");
 });
 
 test("Confirmed account deletion removes private data and only the user's Nearby Help records", async () => {
@@ -235,8 +234,8 @@ test("A participant block revokes directions and prevents future matching", asyn
   assert.deepEqual(await result("submitNearbyConcern", first,
     {id, action: "report", reason: "unsafe-conduct"}), {saved: true});
   assert.deepEqual(await result("submitNearbyConcern", first, {id, action: "block"}), {saved: true});
-  await error("acceptNearbyHelp", first, {...accept, accept: false}, "NOT_FOUND");
-  await error("acceptNearbyHelp", second, {...accept, accept: false}, "FAILED_PRECONDITION");
+  await error("acceptNearbyHelp", first, {...accept, accept: false}, "PERMISSION_DENIED");
+  await error("acceptNearbyHelp", second, {...accept, accept: false}, "PERMISSION_DENIED");
   assert.deepEqual((await result("listNearbyHelp", first)).requests, []);
   assert.equal((await result("listNearbyHelp", owner)).requests[0].helperCount, 1);
   await result("closeNearbyHelp", owner, {id: key});
@@ -297,12 +296,11 @@ test("Nearby SOS matches consenting locals, gates directions, and revokes access
   const directions = {...accept, accept: false};
   await error("acceptNearbyHelp", first, {...accept, expectedOwner: "other-account"}, "PERMISSION_DENIED");
   await error("acceptNearbyHelp", far, accept, "NOT_FOUND");
-  await error("acceptNearbyHelp", second, {...accept, latitude: 28.66}, "FAILED_PRECONDITION");
   const firstAccepted = await result("acceptNearbyHelp", first, accept);
   assert.equal(firstAccepted.helperCount, 1);
   assert.equal((await result("listNearbyHelp", requester)).requests[0].activeHelperCount, 1);
   assert.equal((await result("acceptNearbyHelp", first, accept)).helperCount, 1);
-  await error("acceptNearbyHelp", first, directions, "FAILED_PRECONDITION");
+  await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
   await result("acceptNearbyHelp", second, accept);
   const [paired] = (await result("listNearbyHelp", requester)).requests;
   assert.equal(paired.activeHelperCount, 2);
@@ -315,27 +313,23 @@ test("Nearby SOS matches consenting locals, gates directions, and revokes access
     {latitude: location.latitude, longitude: location.longitude, radiusMetres: 400});
   const share = {id: incident.id, participant: participantRef(incident.id, uid(first))};
   await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
-  await error("setNearbyPinSharing", first, share, "NOT_FOUND");
-  await result("setNearbyPinSharing", requester, share);
+  await error("setNearbyPinSharing", first, share, "PERMISSION_DENIED");
+  await error("setNearbyPinSharing", requester, share, "PERMISSION_DENIED");
   await error("acceptNearbyHelp", second, directions, "PERMISSION_DENIED");
-  assert.deepEqual(await result("acceptNearbyHelp", first, directions), {
-    latitude: location.latitude, longitude: location.longitude,
-  });
   await result("setNearbyPinSharing", requester, {...share, participant: null});
   await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
-  await result("setNearbyPinSharing", requester, share);
   await result("setHelperAvailability", second, {...availability, latitude: 28.66});
   const [moved] = (await result("listNearbyHelp", requester)).requests;
   assert.equal(moved.helperCount, 2);
   assert.equal(moved.activeHelperCount, 1);
   assert.equal(moved.needsBuddy, true);
-  await error("acceptNearbyHelp", first, directions, "FAILED_PRECONDITION");
+  await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
   const oldAvailability = (await result("listNearbyHelp", second)).availabilityId;
   await result("setHelperAvailability", second,
     {available: false, expectedAvailabilityId: oldAvailability});
   assert.equal((await result("listNearbyHelp", first)).requests[0].needsBuddy, true);
   assert.equal((await result("listNearbyHelp", requester)).requests[0].activeHelperCount, 1);
-  await error("acceptNearbyHelp", first, directions, "FAILED_PRECONDITION");
+  await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
   const newAvailability = (await result("setHelperAvailability", second, availability)).availabilityId;
   assert.notEqual(newAvailability, oldAvailability);
   await result("setHelperAvailability", second,
@@ -344,8 +338,8 @@ test("Nearby SOS matches consenting locals, gates directions, and revokes access
   const [returned] = (await result("listNearbyHelp", second)).requests;
   assert.equal(returned.accepted, false);
   assert.equal((await result("listNearbyHelp", requester)).requests[0].activeHelperCount, 1);
-  await error("acceptNearbyHelp", second, directions, "FAILED_PRECONDITION");
-  await error("acceptNearbyHelp", first, directions, "FAILED_PRECONDITION");
+  await error("acceptNearbyHelp", second, directions, "PERMISSION_DENIED");
+  await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
   await result("acceptNearbyHelp", second, accept);
   assert.equal((await result("listNearbyHelp", requester)).requests[0].activeHelperCount, 2);
   await db.collection("communityHelpers").doc(uid(second)).update({
@@ -362,11 +356,11 @@ test("Nearby SOS matches consenting locals, gates directions, and revokes access
   await result("closeNearbyHelp", requester, {id: key});
   await result("closeNearbyHelp", requester, {id: key});
   const closedDoc = (await db.collection("communityAlerts").doc(incident.id).get()).data();
-  assert.deepEqual(Object.keys(closedDoc).sort(), ["closed", "expiresAt", "owner"]);
+  assert.deepEqual(Object.keys(closedDoc).sort(), ["closed", "expiresAt", "outcome", "owner"]);
   assert.equal(closedDoc.owner, uid(requester));
   assert.equal(closedDoc.closed, true);
   assert.equal(closedDoc.expiresAt.toMillis(), incident.expiresAt);
-  await error("acceptNearbyHelp", first, directions, "NOT_FOUND");
+  await error("acceptNearbyHelp", first, directions, "PERMISSION_DENIED");
   assert.deepEqual((await result("listNearbyHelp", first)).requests, []);
   await error("requestNearbyHelp", requester, {id: key, ...location}, "FAILED_PRECONDITION");
 

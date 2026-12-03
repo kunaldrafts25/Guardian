@@ -1,0 +1,27 @@
+appId: com.company.guardian
+name: Signed Android offline onboarding and emergency tools
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Feel more prepared"
+    timeout: 45000
+- tapOn: "Continue"
+- assertVisible: "Ask someone nearby for help"
+- tapOn: "Continue"
+- assertVisible: "Know what Guardian can do"
+- scrollUntilVisible:
+    element: "I understand how Guardian works"
+    direction: DOWN
+- tapOn: "I understand how Guardian works"
+- tapOn: "Continue to sign in"
+- assertVisible: "Sign in to Guardian"
+- scrollUntilVisible:
+    element: "Open emergency tools"
+    direction: DOWN
+- tapOn: "Open emergency tools"
+- assertVisible: 'Call 112 \(India\)'
+- tapOn: "Show this screen for help"
+- assertVisible: '(?s).*Please help me\..*'
+- tapOn: "हिन्दी"
+- assertVisible: ".*कृपया मेरी मदद करें।.*"

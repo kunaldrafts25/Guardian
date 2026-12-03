@@ -96,7 +96,9 @@ class NearbyHelpService {
           String? expectedAvailabilityId}) async {
     final owner = _requireAccount(expectedOwner);
     final installation = await _installation(create: available);
-    final position = available ? await currentPosition() : null;
+    final position = available && !GuardianBackend.directDownload
+        ? await currentPosition()
+        : null;
     final token = available ? await FcmService.enable() : null;
     _requireAccount(owner);
     final result =
@@ -172,15 +174,27 @@ class NearbyHelpService {
   }
 
   static Future<Map<String, dynamic>> request(String id, Position position,
-      {required String expectedOwner, required DateTime startedAt}) async {
+      {required String expectedOwner,
+      required DateTime startedAt,
+      bool pilotConsent = false}) async {
     return (await _call('requestNearbyHelp').call<Map<String, dynamic>>({
       'id': id,
       'expectedOwner': expectedOwner,
       'startedAt': startedAt.millisecondsSinceEpoch,
-      ..._coordinates(position),
+      if (pilotConsent) 'pilotConsent': true,
+      if (pilotConsent) ...{
+        'latitude': _coarse(position.latitude, 90),
+        'longitude': _coarse(position.longitude, 180),
+        'accuracy': position.accuracy,
+      } else
+        ..._coordinates(position),
     }))
         .data;
   }
+
+  static double _coarse(double value, double bound) =>
+      ((value / 0.005).floor() * 0.005 + 0.0025)
+          .clamp(-bound + 0.0025, bound - 0.0025);
 
   static Future<Map<String, dynamic>> list(String owner) async {
     _requireAccount(owner);
@@ -199,20 +213,6 @@ class NearbyHelpService {
       'id': id,
       'expectedOwner': owner,
       'withdraw': true,
-    });
-  }
-
-  static Future<Map<String, dynamic>> destination(String id, String owner) =>
-      _respond(id, owner, const {'accept': false});
-
-  static Future<void> sharePin(String id, String owner, String? participant,
-      {String? meetingPoint}) async {
-    _requireAccount(owner);
-    await _call('setNearbyPinSharing').call({
-      'id': id,
-      'expectedOwner': owner,
-      'participant': participant,
-      if (meetingPoint != null) 'meetingPoint': meetingPoint,
     });
   }
 
@@ -236,26 +236,30 @@ class NearbyHelpService {
   static Future<Map<String, dynamic>> _respond(
       String id, String owner, Map<String, dynamic> action) async {
     _requireAccount(owner);
-    final position = await currentPosition();
-    _requireAccount(owner);
     return (await _call('acceptNearbyHelp',
                 timeout: const Duration(seconds: 25))
             .call<Map<String, dynamic>>({
       'id': id,
       'expectedOwner': owner,
       ...action,
-      ..._coordinates(position),
     }))
         .data;
   }
 
-  static Future<void> close(String id, {String? expectedOwner}) async {
+  static Future<void> close(String id,
+      {String? expectedOwner, bool requesterSafe = false}) async {
     await _call('closeNearbyHelp').call({
       'id': id,
       if (expectedOwner != null) 'expectedOwner': expectedOwner,
+      if (requesterSafe) 'outcome': 'safe',
     });
     if (expectedOwner != null) {
       await NearbyHelpRequestCache.forget(expectedOwner, id);
     }
+  }
+
+  static Future<void> extend(String id, String owner) async {
+    _requireAccount(owner);
+    await _call('extendNearbyHelp').call({'id': id, 'expectedOwner': owner});
   }
 }

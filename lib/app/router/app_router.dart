@@ -10,8 +10,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:guardian/app/routes.dart';
 import 'package:guardian/features/community/presentation/screens/nearby_help_screen.dart';
+import 'package:guardian/features/community/presentation/screens/staffed_places_screen.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 
 // Splash Screen
 import 'package:guardian/features/splash/presentation/screens/splash_screen.dart';
@@ -27,6 +29,7 @@ import 'package:guardian/features/onboarding/presentation/screens/onboarding_scr
 import 'package:guardian/features/dashboard/presentation/screens/dashboard_screen.dart';
 import 'package:guardian/features/emergency/presentation/screens/emergency_screen.dart';
 import 'package:guardian/features/contacts/presentation/screens/contacts_screen.dart';
+import 'package:guardian/features/contacts/presentation/screens/circle_screen.dart';
 import 'package:guardian/features/map/presentation/screens/map_screen.dart';
 import 'package:guardian/features/settings/presentation/screens/settings_screen.dart';
 import 'package:guardian/features/profile/presentation/screens/profile_screen.dart';
@@ -143,6 +146,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             name: 'nearby-help',
             builder: (context, state) => const NearbyHelpScreen(),
           ),
+          GoRoute(
+            path: Routes.staffedPlaces,
+            builder: (context, state) => const StaffedPlacesScreen(),
+          ),
           // Emergency
           GoRoute(
             path: Routes.emergency,
@@ -155,6 +162,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             path: Routes.contacts,
             name: 'contacts',
             builder: (context, state) => const ContactsScreen(),
+          ),
+          GoRoute(
+            path: Routes.circle,
+            builder: (context, state) {
+              final kind = state.uri.queryParameters['kind'];
+              return CircleScreen(
+                key: state.pageKey,
+                initialKind:
+                    const ['trip', 'practice'].contains(kind) ? kind! : 'stay',
+              );
+            },
           ),
 
           // Map
@@ -292,7 +310,9 @@ class MainBottomNavigation extends ConsumerWidget {
     int currentIndex = 0;
     if (currentLocation.startsWith(Routes.dashboard)) currentIndex = 0;
     if (currentLocation.startsWith(Routes.map)) currentIndex = 1;
-    if (currentLocation.startsWith(Routes.contacts)) currentIndex = 2;
+    if (currentLocation == Routes.contacts || currentLocation == Routes.circle) {
+      currentIndex = 2;
+    }
     if (currentLocation.startsWith(Routes.settings)) currentIndex = 3;
 
     return NavigationBar(
@@ -306,7 +326,9 @@ class MainBottomNavigation extends ConsumerWidget {
             context.go(Routes.map);
             break;
           case 2:
-            context.go(Routes.contacts);
+            context.go(
+              GuardianBackend.directDownload ? Routes.circle : Routes.contacts,
+            );
             break;
           case 3:
             context.go(Routes.settings);

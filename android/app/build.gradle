@@ -103,6 +103,20 @@ android {
         }
     }
 
+    if (rootProject.findProperty('guardianMacrobenchmark') == 'true') {
+        buildTypes {
+            benchmark {
+                initWith release
+                matchingFallbacks = ['release']
+                debuggable = false
+                minifyEnabled = false
+                shrinkResources = false
+                setProguardFiles([])
+                signingConfig = signingConfigs.debug
+            }
+        }
+    }
+
     if (dartDefines.GUARDIAN_ANDROID_AUTOMATIC_SMS == 'true') {
         if (dartDefines.GUARDIAN_DIRECT_DOWNLOAD == 'true') {
             throw new GradleException('Direct-download builds must use manual SMS drafts.')
@@ -124,4 +138,7 @@ dependencies {
     // Core library desugaring for Java 8+ APIs (required by flutter_local_notifications)
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
     testImplementation 'junit:junit:4.13.2'
+    if (rootProject.findProperty('guardianMacrobenchmark') == 'true') {
+        benchmarkImplementation 'androidx.profileinstaller:profileinstaller:1.4.1'
+    }
 }

@@ -120,6 +120,8 @@ void main() {
 
   testWidgets('Home exposes Nearby Help and keeps an SOS tap safe',
       (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     final auth = MockFirebaseAuth(signedIn: true);
@@ -149,8 +151,9 @@ void main() {
         child: MaterialApp.router(routerConfig: router),
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Trusted Circle'), findsOneWidget);
+      expect(find.text('Emergency contacts'), findsOneWidget);
       expect(find.text('Safety check-in'), findsOneWidget);
+      expect(find.text('Call 112 (India)'), findsOneWidget);
 
       await tester.tap(find.text('Nearby Help'));
       await tester.pumpAndSettle();

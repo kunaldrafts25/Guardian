@@ -4,14 +4,18 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:guardian/app/routes.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
 import 'package:guardian/core/services/sos_service.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/services/nearby_help_service.dart';
 import 'package:guardian/core/services/nearby_help_availability_cache.dart';
 import 'package:guardian/core/services/nearby_help_pending_actions.dart';
 import 'package:guardian/core/widgets/emergency_number_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:uuid/uuid.dart';
 
 class NearbyHelpScreen extends ConsumerWidget {
   const NearbyHelpScreen({super.key});
@@ -49,12 +53,35 @@ class _NearbyHelpAccountViewState
   bool _busy = false;
   bool _loading = false;
   int _loadId = 0;
+  String? _pilotRequestId;
+  DateTime? _pilotRequestAt;
 
   bool get _ownsScreen =>
       mounted && FirebaseAuth.instance.currentUser?.uid == widget.uid;
   bool get _ready => !_busy;
   bool get _fresh => _data != null && _refreshError == null;
-  bool get _dispatchPaused => _data?['dispatchEnabled'] == false;
+  bool get _dispatchPaused =>
+      _data?['dispatchEnabled'] == false ||
+      GuardianBackend.directDownload && _data?['staffedPilot'] != true;
+
+  Future<void> _askNearby() => _act(() async {
+        final now = DateTime.now();
+        if (_pilotRequestAt == null ||
+            now.difference(_pilotRequestAt!) >= NearbyHelpService.retryWindow) {
+          _pilotRequestAt = now;
+          _pilotRequestId = const Uuid().v4();
+        }
+        final position = await NearbyHelpService.currentPosition();
+        if (!_ownsScreen || _dispatchPaused) return;
+        await NearbyHelpService.request(_pilotRequestId!, position,
+            expectedOwner: widget.uid,
+            startedAt: _pilotRequestAt!,
+            pilotConsent: true);
+        _pilotRequestId = null;
+        _pilotRequestAt = null;
+        if (_ownsScreen)
+          setState(() => _notice = 'Server received your request.');
+      }, requiresFresh: true);
 
   @override
   void initState() {
@@ -230,22 +257,6 @@ class _NearbyHelpAccountViewState
         _saveAvailability(_data!);
       }, requiresFresh: available);
 
-  Future<void> _directions(String id) => _act(() async {
-        final location = await NearbyHelpService.destination(id, widget.uid);
-        if (!_ownsScreen) return;
-        final uri = Uri.https('www.google.com', '/maps/dir/', {
-          'api': '1',
-          'destination': location['meetingPoint'] as String? ??
-              '${location['latitude']},${location['longitude']}',
-          'travelmode': 'walking',
-        });
-        // The location and server checks may outlast browser popup permission.
-        if (!await launchUrl(uri,
-            mode: LaunchMode.externalApplication, webOnlyWindowName: '_self')) {
-          throw const FormatException('Could not open Google Maps.');
-        }
-      }, requiresFresh: true);
-
   Future<void> _showParticipantActions(String id, {String? participant}) async {
     final action = await showDialog<String>(
       context: context,
@@ -293,7 +304,9 @@ class _NearbyHelpAccountViewState
       return const Scaffold(
           body: Center(child: Text('Sign in to open Nearby Help.')));
     }
-    final verified = user.emailVerified || user.phoneNumber != null;
+    final account = FirebaseAuth.instance.currentUser;
+    final current = account?.uid == widget.uid ? account! : user;
+    final verified = current.emailVerified || current.phoneNumber != null;
     final number = ref.watch(
         sosSettingsProvider.select((settings) => settings.emergencyNumber));
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -330,11 +343,83 @@ class _NearbyHelpAccountViewState
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          ListTile(
+            leading: const Icon(Icons.storefront_outlined),
+            title: const Text('Verified staffed places'),
+            onTap: () => context.push(Routes.staffedPlaces),
+          ),
+          if (_fresh && !_dispatchPaused && _data?['staffedPilot'] == true) ...[
+            const Text(
+                'Shares your approximate area with eligible responders. Meet at staffed public places only.'),
+            FilledButton(
+              onPressed: _ready && verified ? _askNearby : null,
+              child: const Text('Ask Nearby Help'),
+            ),
+          ],
+          if (!verified && current.email != null)
+            Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.mark_email_read_outlined,
+                        color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(height: 8),
+                    Text('Verify your email',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(height: 4),
+                    const Text(
+                        'Open the verification link in your inbox before requesting Nearby Help or volunteering.'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        FilledButton(
+                          onPressed: !_ready
+                              ? null
+                              : () => _act(() async {
+                                    await current.sendEmailVerification();
+                                    if (_ownsScreen) {
+                                      setState(() => _notice =
+                                          'Check your inbox for the verification email.');
+                                    }
+                                  }),
+                          child: const Text('Send verification email'),
+                        ),
+                        OutlinedButton(
+                          onPressed: !_ready
+                              ? null
+                              : () => _act(() async {
+                                    await current.reload();
+                                    if (!_ownsScreen) return;
+                                    final refreshed =
+                                        FirebaseAuth.instance.currentUser!;
+                                    await refreshed.getIdToken(true);
+                                    if (_ownsScreen) {
+                                      setState(() => _notice = refreshed
+                                              .emailVerified
+                                          ? 'Email verified.'
+                                          : 'Open the link in your verification email first.');
+                                    }
+                                  }),
+                          child: const Text('Check verification'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Available to help'),
             subtitle: const Text(
-                'Shares your current location with Guardian for matching for 15 minutes.'),
+                GuardianBackend.directDownload
+                    ? 'Uses your verified duty location for matching for 15 minutes.'
+                    : 'Shares your current location with Guardian for matching for 15 minutes.'),
             value: available,
             onChanged: _ready &&
                     optOuts.isReady &&
@@ -361,46 +446,14 @@ class _NearbyHelpAccountViewState
               child: const Text(
                   'Showing your last confirmed availability. You can turn it off here.'),
             ),
-          if (!verified && user.email != null)
-            Wrap(
-              children: [
-                TextButton(
-                  onPressed: !_ready
-                      ? null
-                      : () => _act(() async {
-                            await user.sendEmailVerification();
-                            if (_ownsScreen)
-                              setState(() => _notice =
-                                  'Check your inbox for the verification email.');
-                          }),
-                  child: const Text('Send verification email'),
-                ),
-                TextButton(
-                  onPressed: !_ready
-                      ? null
-                      : () => _act(() async {
-                            await user.reload();
-                            if (!_ownsScreen) return;
-                            await FirebaseAuth.instance.currentUser
-                                ?.getIdToken(true);
-                            if (_ownsScreen &&
-                                FirebaseAuth
-                                        .instance.currentUser?.emailVerified !=
-                                    true) {
-                              setState(() => _notice =
-                                  'Confirm the link in your verification email first.');
-                            }
-                          }),
-                  child: const Text('Check verification'),
-                ),
-              ],
-            ),
           if (available)
             TextButton(
               onPressed: _ready && _fresh && !_dispatchPaused && optOuts.isReady
                   ? () => _toggle(true)
                   : null,
-              child: const Text('Update location and renew availability'),
+              child: const Text(GuardianBackend.directDownload
+                  ? 'Renew availability'
+                  : 'Update location and renew availability'),
             ),
           const Divider(),
           const Text(
@@ -467,9 +520,6 @@ class _NearbyHelpAccountViewState
     final count = item['helperCount'] as int;
     final activeCount = item['activeHelperCount'] as int?;
     final invited = item['invitedCount'] as int?;
-    final needsBuddy = item['needsBuddy'] as bool;
-    final pinShared = item['pinShared'] == true;
-    final sharedParticipant = item['sharedParticipant'];
     final area = item['approximateArea'];
     final requestKey = item['requestKey'] as String?;
     final closing = requestKey != null && closures.contains(requestKey);
@@ -507,12 +557,15 @@ class _NearbyHelpAccountViewState
               Text(invited == 0
                   ? 'No available helpers were found nearby.'
                   : '$count accepted out of $invited matched helpers.'),
+            if (invited != null)
+              Text(
+                  'Open until ${TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(item['expiresAt'] as int)).format(context)}. Safety remains unconfirmed after expiry.'),
             if (!closing &&
                 _fresh &&
                 invited != null &&
                 count > 0 &&
                 activeCount != null)
-              _requesterAvailability(activeCount, needsBuddy),
+              _requesterAvailability(activeCount),
             if (!closing && _fresh && invited != null)
               for (final (index, participant) in participants.indexed)
                 TextButton(
@@ -522,26 +575,6 @@ class _NearbyHelpAccountViewState
                       : null,
                   child: Text('Safety options for helper ${index + 1}'),
                 ),
-            if (!closing && _fresh && invited != null && !needsBuddy)
-              for (final (index, participant) in participants.indexed)
-                TextButton(
-                  onPressed: _ready
-                      ? () => _updatePin(id,
-                          participant == sharedParticipant ? null : participant)
-                      : null,
-                  child: Text(participant == sharedParticipant
-                      ? 'Stop sharing exact pin'
-                      : 'Share exact pin with helper ${index + 1}'),
-                ),
-            if (!closing &&
-                _fresh &&
-                invited != null &&
-                needsBuddy &&
-                sharedParticipant != null)
-              TextButton(
-                onPressed: _ready ? () => _updatePin(id, null) : null,
-                child: const Text('Stop sharing exact pin'),
-              ),
             if (invited == null)
               TextButton(
                 onPressed:
@@ -553,9 +586,30 @@ class _NearbyHelpAccountViewState
             else if (invited != null &&
                 requestKey != null &&
                 SosService.instance.activeAlert?.id != requestKey)
-              TextButton(
-                onPressed: () => closures.enqueue(widget.uid, requestKey),
-                child: const Text('Close nearby request'),
+              Wrap(
+                children: [
+                  if (_data?['staffedPilot'] == true)
+                    TextButton(
+                      onPressed: _ready && _fresh
+                          ? () => _act(() => NearbyHelpService.close(requestKey,
+                              expectedOwner: widget.uid, requesterSafe: true))
+                          : null,
+                      child: const Text('I’m safe'),
+                    ),
+                  if (_data?['staffedPilot'] == true &&
+                      item['extended'] != true)
+                    TextButton(
+                      onPressed: _ready && _fresh
+                          ? () => _act(() =>
+                              NearbyHelpService.extend(requestKey, widget.uid))
+                          : null,
+                      child: const Text('Extend 5 minutes'),
+                    ),
+                  TextButton(
+                    onPressed: () => closures.enqueue(widget.uid, requestKey),
+                    child: const Text('Close nearby request'),
+                  ),
+                ],
               ),
             if (invited == null && !accepted)
               FilledButton(
@@ -565,16 +619,9 @@ class _NearbyHelpAccountViewState
                     : null,
                 child: const Text('I can help safely'),
               ),
-            if (accepted && needsBuddy)
+            if (accepted)
               const Text(
-                  'Waiting for another helper before directions are available.'),
-            if (accepted && !needsBuddy && !pinShared)
-              const Text('Waiting for the requester to share their exact pin.'),
-            if (accepted && !needsBuddy && pinShared)
-              FilledButton(
-                onPressed: _ready && _fresh ? () => _directions(id) : null,
-                child: const Text('Open Google Maps directions'),
-              ),
+                  'You accepted. The request stays open. Coordinate only at a staffed public place.'),
             if (accepted)
               TextButton(
                 onPressed: _ready
@@ -589,61 +636,13 @@ class _NearbyHelpAccountViewState
     );
   }
 
-  Future<void> _updatePin(String id, String? participant) async {
-    String? meetingPoint;
-    if (participant != null) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => StatefulBuilder(
-            builder: (context, updateDialog) => AlertDialog(
-                  scrollable: true,
-                  title: const Text('Share your exact pin?'),
-                  content: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'This replaces any earlier share. The helper has access for up to five minutes and can keep a location they have already opened. Enter a public meeting point to keep your own pin private.',
-                      ),
-                      TextField(
-                        maxLength: 160,
-                        decoration: const InputDecoration(
-                            labelText: 'Public meeting point (optional)'),
-                        onChanged: (value) =>
-                            updateDialog(() => meetingPoint = value.trim()),
-                      ),
-                    ],
-                  ),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: const Text('Cancel')),
-                    FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
-                      child: Text(meetingPoint?.isNotEmpty == true
-                          ? 'Share meeting point'
-                          : 'Share exact pin'),
-                    ),
-                  ],
-                )),
-      );
-      if (!mounted || confirmed != true) return;
-    }
-    await _act(
-      () => NearbyHelpService.sharePin(id, widget.uid, participant,
-          meetingPoint: meetingPoint?.isNotEmpty == true ? meetingPoint : null),
-      requiresFresh: true,
-    );
-  }
-
-  Widget _requesterAvailability(int count, bool needsBuddy) {
+  Widget _requesterAvailability(int count) {
     final status = switch (count) {
       0 => 'No accepted helpers are currently available nearby.',
       1 => '1 accepted helper is currently available nearby.',
       _ => '$count accepted helpers are currently available nearby.',
     };
-    final detail = needsBuddy
-        ? 'Two available helpers are needed before they can open directions.'
-        : 'You can now share your exact pin with one accepted helper.';
+    const detail = 'The request remains open. Only you can mark yourself safe.';
     return Semantics(
       container: true,
       liveRegion: true,

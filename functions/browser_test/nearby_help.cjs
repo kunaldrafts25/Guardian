@@ -24,13 +24,13 @@ const contentTypes = {
   ".wasm": "application/wasm", ".png": "image/png", ".ttf": "font/ttf",
 };
 
-async function startWebServer() {
-  await readFile(path.join(output, "index.html"));
+async function startWebServer(directory = output) {
+  await readFile(path.join(directory, "index.html"));
   const server = createServer(async (request, response) => {
     try {
       const pathname = new URL(request.url, "http://localhost").pathname;
-      const file = path.resolve(output, "." + decodeURIComponent(pathname === "/" ? "/index.html" : pathname));
-      if (!file.startsWith(output + path.sep)) throw new Error("Invalid asset path");
+      const file = path.resolve(directory, "." + decodeURIComponent(pathname === "/" ? "/index.html" : pathname));
+      if (!file.startsWith(directory + path.sep)) throw new Error("Invalid asset path");
       const content = await readFile(file);
       response.writeHead(200, {"Content-Type": contentTypes[path.extname(file)] ?? "application/octet-stream"});
       response.end(content);
@@ -101,8 +101,7 @@ async function signIn(page, origin, email, {fromNearbyHelp = false} = {}) {
   await submitLogin(page, email, fromNearbyHelp ? "nearby-help" : "dashboard");
 }
 
-async function enterText(page, name, value) {
-  const field = page.getByRole("textbox", {name, exact: true});
+async function enterText(page, name, value, field = page.getByRole("textbox", {name, exact: true})) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const semanticsId = await field.evaluate(input => input.closest("flt-semantics")?.id);
     assert.ok(semanticsId, `No Flutter semantics node for the ${name} text editor`);
@@ -498,20 +497,14 @@ async function run() {
     await requester.page.getByRole("button", {name: "Cancel", exact: true}).click();
     await textOrLabel(requester.page, "Local emergency number").waitFor({state: "detached"});
     await at(requester.page, origin, "/onboarding");
-    for (const title of ["Community Protection", "Privacy First"]) {
-      await requester.page.getByRole("button", {name: "Next", exact: true}).click();
-      const heading = await textOrLabel(requester.page, title).elementHandle();
-      try {
-        await requester.page.waitForFunction(node => {
-          const bounds = node.getBoundingClientRect();
-          return node.isConnected && bounds.width > 0 &&
-            Math.abs(bounds.left + bounds.width / 2 - window.innerWidth / 2) <= 2;
-        }, heading);
-      } finally {
-        await heading.dispose();
-      }
+    for (const title of ["Ask someone nearby for help", "Know what Guardian can do"]) {
+      await requester.page.getByRole("button", {name: "Continue", exact: true}).click();
+      await shown(requester.page, title);
     }
-    await requester.page.getByRole("button", {name: "Get Started", exact: true}).click();
+    const continueToLogin = requester.page.getByRole("button", {name: "Continue to sign in", exact: true});
+    assert.equal(await continueToLogin.isEnabled(), false);
+    await requester.page.getByRole("checkbox", {name: "I understand how Guardian works"}).click();
+    await continueToLogin.click();
     await requester.page.waitForURL("**/#/auth/login");
     console.log("Signed-out emergency dialing control and onboarding verified in the app.");
     const policyUrl = "https://guardian-policy.example/privacy";
@@ -640,7 +633,7 @@ async function run() {
     });
     await requester.page.bringToFront();
     await at(requester.page, origin, "/dashboard");
-    const homeSos = textOrLabel(requester.page, "Hold for countdown");
+    const homeSos = requester.page.getByRole("button", {name: "SOS", exact: true});
     await homeSos.scrollIntoViewIfNeeded();
     const homeButton = await homeSos.boundingBox();
     assert.ok(homeButton);
@@ -742,7 +735,7 @@ async function run() {
     await refresh(first.page);
     await first.page.bringToFront();
     await first.page.getByRole("button", {name: "I can help safely"}).click();
-    await shown(first.page, "Waiting for another helper", 45000);
+    await shown(first.page, "You accepted. The request stays open.", 45000);
     assert.equal(await first.page.getByRole("button", {name: "Open Google Maps directions"}).count(), 0);
     await requester.page.bringToFront();
     await shown(requester.page, "1 volunteer accepted and is available nearby.", 45000);
@@ -754,7 +747,7 @@ async function run() {
     await shown(second.page, "I can help safely", 45000);
     await second.page.getByRole("button", {name: "I can help safely"}).click();
     console.log("A helper who opted in after the SOS could accept the same request.");
-    await shown(second.page, "Waiting for the requester to share their exact pin.");
+    await shown(second.page, "You accepted. The request stays open.");
     await requester.page.bringToFront();
     await shown(requester.page, "2 volunteers accepted and are available nearby.", 45000);
     const statusCall = emulator + "/listNearbyHelp";
@@ -768,37 +761,12 @@ async function run() {
     await shown(requester.page, "2 volunteers accepted and are available nearby.", 45000);
     console.log("The Emergency screen updated as volunteers accepted and recovered from a failed status refresh.");
     await at(requester.page, origin, "/nearby-help");
-    await requester.page.getByRole("button", {name: "Share exact pin with helper 1", exact: true}).click();
-    await requester.page.getByRole("button", {name: "Share exact pin", exact: true}).click();
-    await shown(requester.page, "Stop sharing exact pin");
+    assert.equal(await requester.page.getByRole("button", {name: /Share exact pin/}).count(), 0);
     await first.page.bringToFront();
     await refresh(first.page);
-    const directionsButton = first.page.getByRole("button", {name: "Open Google Maps directions"});
-    await directionsButton.waitFor();
-    const checkDestination = emulator + "/acceptNearbyHelp";
-    await first.page.route(checkDestination, async route => {
-      if (route.request().method() === "POST") {
-        assert.equal(route.request().postDataJSON()?.data?.accept, false);
-        await first.page.waitForFunction(() => !navigator.userActivation.isActive, null, {timeout: 12000});
-      }
-      await route.continue();
-    });
-    try {
-      await Promise.all([
-        first.page.waitForURL("https://www.google.com/maps/dir/**", {timeout: 20000}),
-        directionsButton.click(),
-      ]);
-    } finally {
-      await first.page.unroute(checkDestination);
-    }
-    const url = new URL(first.page.url());
-    assert.equal(url.searchParams.get("destination"), `${location.latitude},${location.longitude}`);
-    assert.equal(url.searchParams.get("travelmode"), "walking");
-    assert.equal(first.context.pages().length, 1);
-    await first.page.goBack({waitUntil: "domcontentloaded"});
-    await first.page.waitForURL("**/#/nearby-help");
-    await directionsButton.waitFor({timeout: 30000});
-    console.log("The requester's exact-pin share opened Google Maps in the current tab and Back returned to Nearby Help.");
+    await shown(first.page, "You accepted. The request stays open.");
+    assert.equal(await first.page.getByRole("button", {name: "Open Google Maps directions"}).count(), 0);
+    console.log("Volunteer acceptance left the request open with no exact-pin controls.");
 
     const list = emulator + "/listNearbyHelp";
     const helperViewport = first.page.viewportSize();
@@ -821,7 +789,7 @@ async function run() {
       console.error("Nearby Help accessibility tree:", await first.page.locator("body").ariaSnapshot());
       throw error;
     }
-    assert.equal(await first.page.getByRole("button", {name: "Open Google Maps directions"}).isDisabled(), true);
+    assert.equal(await first.page.getByRole("button", {name: "Open Google Maps directions"}).count(), 0);
     assert.equal(await textOrLabel(first.page, "No active requests").count(), 0);
     await first.page.unroute(list);
     await refresh(first.page);
@@ -852,15 +820,15 @@ async function run() {
     await shown(second.page, "No active requests");
     console.log("Offline volunteer opt-out worked after reopening and synced after reconnecting.");
     await refresh(first.page);
-    await shown(first.page, "Waiting for another helper");
+    await shown(first.page, "You accepted. The request stays open.");
     assert.equal(await first.page.getByRole("button", {name: "Open Google Maps directions"}).count(), 0);
     await first.page.setViewportSize(helperViewport);
-    console.log("A failed refresh kept prior requests visibly stale, and lost buddy availability hid directions.");
+    console.log("A failed refresh kept prior requests visibly stale, without exposing directions.");
 
     await refresh(requester.page);
     await shown(requester.page, "2 accepted out of 2 matched helpers.");
     await shown(requester.page, "1 accepted helper is currently available nearby.");
-    await shown(requester.page, "Two available helpers are needed before they can open directions.");
+    await shown(requester.page, "Only you can mark yourself safe.");
     console.log("The requester saw current helper availability fall when a volunteer opted out.");
     await second.page.getByRole("switch", {name: /Available to help/}).click();
     await shown(second.page, "I can help safely");
@@ -868,10 +836,10 @@ async function run() {
     await refresh(requester.page);
     await shown(requester.page, "1 accepted helper is currently available nearby.");
     await second.page.getByRole("button", {name: "I can help safely"}).click();
-    await shown(second.page, "Waiting for the requester to share their exact pin.");
+    await shown(second.page, "You accepted. The request stays open.");
     await refresh(requester.page);
     await shown(requester.page, "2 accepted helpers are currently available nearby.");
-    console.log("Turning availability back on required a new acceptance. The helper still needed the requester's pin share.");
+    console.log("Turning availability back on required a new acceptance. The requester still controlled closure.");
     await at(requester.page, origin, "/settings");
     await shown(requester.page, "Privacy & Location");
     await requester.page.getByRole("button", {name: "Privacy policy"}).waitFor();
@@ -958,7 +926,11 @@ async function run() {
   }
 }
 
-run().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  run().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {startWebServer, authRequest, password, at, shown, textOrLabel, signIn, enterText, newDevice};
