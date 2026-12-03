@@ -1,6 +1,46 @@
 {
   "indexes": [
     {
+      "collectionGroup": "venueRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "expiresAt", "order": "ASCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "venueRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "venue", "order": "ASCENDING"},
+        {"fieldPath": "expiresAt", "order": "ASCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "circleRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "expiresAt", "order": "DESCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "circleRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "expiresAt", "order": "ASCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "circleRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "audience", "arrayConfig": "CONTAINS"},
+        {"fieldPath": "expiresAt", "order": "DESCENDING"}
+      ]
+    },
+    {
       "collectionGroup": "sos_alerts",
       "queryScope": "COLLECTION",
       "fields": [

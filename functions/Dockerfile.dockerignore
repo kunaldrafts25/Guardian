@@ -1,12 +1,17 @@
 **
 !functions/
+functions/**
 !functions/Dockerfile
 !functions/package.json
 !functions/package-lock.json
 !functions/account_deletion.js
+!functions/circle.js
+!functions/circle_guest.html
+!functions/circle_guest.js
 !functions/google_maps.js
 !functions/index.js
 !functions/nearby_push.js
 !functions/nearby_safety.js
 !functions/push_targets.js
+!functions/staffed_places.js
 !functions/standalone.js
