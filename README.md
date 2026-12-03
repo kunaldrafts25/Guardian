@@ -4,7 +4,7 @@
 
 <h1 align="center">Guardian</h1>
 
-<p align="center"><strong>Personal safety tools that connect you with trusted contacts and nearby volunteers.</strong></p>
+<p align="center"><strong>Personal safety tools for reaching trusted contacts and finding staffed help where available.</strong></p>
 
 <p align="center">
   <a href="https://kunaldrafts25.github.io/guardian-downloads/">Official website</a> ·
@@ -28,7 +28,7 @@
 Guardian brings together manual SOS, trusted-contact texts, Guardian Circle, Safety Trips, and an emergency dialer you can open without signing in. The 3.0 source includes an offline help card and tools for an invite-only staffed pilot.
 
 > [!IMPORTANT]
-> **Guardian 2.1.1 is the current public Android release.** Guardian 3.0 is in verification. For emergencies in India, call 112 using your phone.
+> **The official download page lists the current signed Android release.** For emergencies in India, call 112 using your phone.
 
 [Downloads](#downloads-and-status) · [How Guardian works](#how-guardian-works) · [Privacy](#privacy-and-delivery) · [Architecture](#architecture) · [Run locally](#run-locally) · [Verification](#verification) · [Contributing](#contributing)
 
@@ -38,7 +38,7 @@ Guardian brings together manual SOS, trusted-contact texts, Guardian Circle, Saf
 | --- | --- |
 | 🌐 **Public website** | The [Guardian download site](https://kunaldrafts25.github.io/guardian-downloads/) has the Android release status, installation guidance, privacy policy, and support. |
 | 📦 **GitHub developer preview** | The [versioned preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) contains source downloads, a static website ZIP, the verified backend image archive, checksums, and release notes. |
-| 🤖 **Android** | [Download the signed public APK and checksum](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.1.1). The [official download page](https://kunaldrafts25.github.io/guardian-downloads/releases.html#download) has installation and update instructions. |
+| 🤖 **Android** | The official download page lists the current signed APK, checksum, and installation instructions. [Guardian Android downloads](https://kunaldrafts25.github.io/guardian-downloads/releases.html#download) |
 | 🍎 **iOS** | Flutter client source and platform integration are in the repo. Public TestFlight and App Store builds are pending. |
 | 🖥️ **Web app** | The Flutter client can run locally against Firebase emulators. The public website is a separate static site. |
 | 🐳 **Backend image** | A tagged OCI image packages the standalone Nearby Help service. See [backend package](#backend-package) for what it contains and how to run it. |
