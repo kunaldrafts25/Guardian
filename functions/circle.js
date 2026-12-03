@@ -83,7 +83,11 @@ async function runCircle({auth, data}) {
     await db.runTransaction(async tx => {
       await requireOpenAccount(db, uid, tx);
       if (data.action === "refreshRegistration" && !(await tx.get(ref)).exists) return;
-      if (push) tx.set(ref, {token: push, expiresAt: Timestamp.fromMillis(now + 30 * day)});
+      if (push) tx.set(ref, {
+        token: push,
+        androidSosDataV1: data.androidSosDataV1 === true,
+        expiresAt: Timestamp.fromMillis(now + 30 * day),
+      });
       else tx.delete(ref);
     });
     return {};
@@ -262,9 +266,17 @@ async function guestReply(data) {
   });
 }
 
-function circleNotification({token, recipient, kind, expiresAt}, now) {
+function circleNotification({token, recipient, kind, expiresAt, androidSosDataV1}, now) {
   const ttl = Math.min(5 * minute, expiresAt - now);
   if (ttl <= 0) return null;
+  if (kind === "sos" && androidSosDataV1) {
+    return {
+      token,
+      data: {type: "circle", owner: recipient, delivery: "android_sos_v1",
+        expiresAt: String(now + ttl)},
+      android: {priority: "high", ttl, collapseKey: "guardian_circle_sos"},
+    };
+  }
   return {
     token,
     notification: {title: "Guardian", body: "Open Guardian for a private update."},
@@ -313,7 +325,8 @@ async function processCircleWork(doc, field) {
     // Claim this attempt before leaving the transaction. The inbox is already readable.
     tx.update(doc.ref, {nextPushAt: now + minute});
     return {token: registration.token, recipient: pair.recipient,
-      kind: request.kind, expiresAt: request.expiresAt.toMillis()};
+      kind: request.kind, expiresAt: request.expiresAt.toMillis(),
+      androidSosDataV1: registration.androidSosDataV1 === true};
   });
   if (!push) return;
   try {
