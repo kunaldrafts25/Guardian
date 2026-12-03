@@ -139,6 +139,13 @@ async function run() {
     await circle(requester, "invite", {id: pair, email: first.email, label: "Test caregiver"});
     await circle(second, "allow", {id: pair}, 404);
     await circle(first, "allow", {id: pair});
+    const registration = db.collection("circlePush").doc(first.localId);
+    await circle(first, "register", {token: "synthetic_android_token", androidSosDataV1: true});
+    assert.equal((await registration.get()).get("androidSosDataV1"), true);
+    await circle(first, "refreshRegistration", {token: "synthetic_legacy_token"});
+    assert.equal((await registration.get()).get("androidSosDataV1"), false);
+    await circle(first, "register", {token: null});
+    assert.equal((await registration.get()).exists, false);
     const backupPair = randomUUID();
     await circle(requester, "invite", {id: backupPair, email: second.email, label: "Test backup"});
     await circle(second, "allow", {id: backupPair});

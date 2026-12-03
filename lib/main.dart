@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:guardian/core/services/fcm_service.dart';
 import 'package:guardian/core/services/power_optimization_service.dart';
 import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/utils/logger.dart';
@@ -17,6 +18,7 @@ import 'firebase_options.dart';
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await initializeFirebase();
+  await FcmService.displayBackgroundCircleSos(message);
 }
 
 void main() {

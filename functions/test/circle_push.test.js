@@ -26,3 +26,21 @@ test("Circle push expires with the alert and keeps the previous five-minute maxi
   assert.equal(circleNotification({...target, expiresAt: now + 9_000_000}, now).android.ttl, 300_000);
   assert.equal(circleNotification(target, target.expiresAt), null);
 });
+
+test("compatible Android SOS uses its own data queue without exposing incident details", () => {
+  const prepared = { ...target, androidSosDataV1: true };
+  const urgent = circleNotification({...prepared, kind: "sos",
+    privateFix: {latitude: 10, longitude: 20}, senderName: "Private name"}, now);
+  assert.deepEqual(urgent, {
+    token: "test-token",
+    data: {type: "circle", owner: "test-recipient", delivery: "android_sos_v1",
+      expiresAt: String(target.expiresAt)},
+    android: {priority: "high", ttl: 87_500, collapseKey: "guardian_circle_sos"},
+  });
+  const routine = circleNotification({...prepared, kind: "practice"}, now);
+  assert.ok(routine.notification);
+  assert.equal(routine.android.collapseKey, undefined);
+  const long = circleNotification({...prepared, kind: "sos", expiresAt: now + 600_000}, now);
+  assert.equal(long.data.expiresAt, String(now + 300_000));
+  assert.equal(circleNotification({...prepared, kind: "sos", expiresAt: now}, now), null);
+});

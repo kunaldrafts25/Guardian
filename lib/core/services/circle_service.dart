@@ -105,13 +105,19 @@ class CircleService {
   static Future<bool> enableNotifications(String owner) async {
     final token = await FcmService.enable();
     if (token == null) return false;
-    await call(owner, 'register', {'token': token});
+    await call(owner, 'register', {
+      'token': token,
+      'androidSosDataV1': FcmService.supportsAndroidSosData,
+    });
     return true;
   }
 
   static Future<void> refreshNotifications(String owner, String token) async {
     try {
-      await call(owner, 'refreshRegistration', {'token': token});
+      await call(owner, 'refreshRegistration', {
+        'token': token,
+        'androidSosDataV1': FcmService.supportsAndroidSosData,
+      });
     } catch (_) {
       // A prior opt-in and a reachable backend are required.
     }

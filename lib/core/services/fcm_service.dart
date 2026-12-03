@@ -14,6 +14,10 @@ class FcmService {
     description: 'Nearby Guardian SOS requests',
     importance: Importance.max,
   );
+  static const _circleChannel =
+      AndroidNotificationChannel('guardian_circle', 'Private Circle updates');
+  static const _androidSosDelivery = 'android_sos_v1';
+  static const _androidSosNotificationId = 0x43534f53;
 
   static const _vapid = String.fromEnvironment('FIREBASE_WEB_VAPID_KEY');
   static String? fcmToken;
@@ -26,6 +30,78 @@ class FcmService {
       defaultTargetPlatform == TargetPlatform.macOS;
 
   static bool get _canRegister => _supported && (!kIsWeb || _vapid.isNotEmpty);
+
+  static bool get supportsAndroidSosData =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  @visibleForTesting
+  static bool canDisplayCircleMessage(
+      Map<String, dynamic> data, String? owner, int now) {
+    if (owner == null || data['type'] != 'circle' || data['owner'] != owner) {
+      return false;
+    }
+    final delivery = data['delivery'];
+    if (delivery == null) return true;
+    final expiresAt = int.tryParse(data['expiresAt']?.toString() ?? '');
+    return delivery == _androidSosDelivery &&
+        expiresAt != null &&
+        expiresAt > now;
+  }
+
+  static Future<void> displayBackgroundCircleSos(RemoteMessage message) async {
+    if (!supportsAndroidSosData ||
+        message.data['delivery'] != _androidSosDelivery) {
+      return;
+    }
+    try {
+      final auth = FirebaseAuth.instance;
+      final user = auth.currentUser ??
+          await auth
+              .authStateChanges()
+              .first
+              .timeout(const Duration(seconds: 2), onTimeout: () => null);
+      if (user == null ||
+          !canDisplayCircleMessage(
+              message.data, user.uid, DateTime.now().millisecondsSinceEpoch)) {
+        return;
+      }
+      final initialized = await _notifications.initialize(
+        const InitializationSettings(
+          android: AndroidInitializationSettings('ic_launcher'),
+        ),
+      );
+      if (initialized == true) await _displayCircle(message, user.uid);
+    } catch (_) {
+      Logger.warning('Could not display a background Circle SOS.');
+    }
+  }
+
+  static Future<void> _displayCircle(
+      RemoteMessage message, String owner) async {
+    if (FirebaseAuth.instance.currentUser?.uid != owner ||
+        !canDisplayCircleMessage(
+            message.data, owner, DateTime.now().millisecondsSinceEpoch)) {
+      return;
+    }
+    final urgent = message.data['delivery'] == _androidSosDelivery;
+    await _notifications.show(
+      urgent ? _androidSosNotificationId : message.messageId.hashCode,
+      'Guardian',
+      'Open Guardian for a private update.',
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          _circleChannel.id,
+          _circleChannel.name,
+          priority: urgent ? Priority.high : Priority.defaultPriority,
+          tag: urgent ? 'guardian_circle_sos' : null,
+          visibility: NotificationVisibility.private,
+        ),
+        iOS: const DarwinNotificationDetails(),
+        macOS: const DarwinNotificationDetails(),
+      ),
+      payload: 'circle:$owner',
+    );
+  }
 
   static Stream<String> get tokenChanges => _canRegister
       ? FirebaseMessaging.instance.onTokenRefresh
@@ -41,12 +117,10 @@ class FcmService {
     final localSetup = kIsWeb
         ? Future<bool>.value(false)
         : _initializeLocalNotifications(onNearbyHelp, onCircle);
-    bool forCircle(RemoteMessage message) {
-      final owner = FirebaseAuth.instance.currentUser?.uid;
-      return owner != null &&
-          message.data['type'] == 'circle' &&
-          message.data['owner'] == owner;
-    }
+    bool forCircle(RemoteMessage message) => canDisplayCircleMessage(
+        message.data,
+        FirebaseAuth.instance.currentUser?.uid,
+        DateTime.now().millisecondsSinceEpoch);
 
     try {
       if (!kIsWeb) {
@@ -61,23 +135,8 @@ class FcmService {
         final owner = FirebaseAuth.instance.currentUser?.uid;
         if (forCircle(message) && !kIsWeb) {
           try {
-            if (await localSetup &&
-                FirebaseAuth.instance.currentUser?.uid == owner) {
-              await _notifications.show(
-                message.messageId.hashCode,
-                'Guardian',
-                'Open Guardian for a private update.',
-                const NotificationDetails(
-                  android: AndroidNotificationDetails(
-                    'guardian_circle',
-                    'Private Circle updates',
-                    visibility: NotificationVisibility.private,
-                  ),
-                  iOS: DarwinNotificationDetails(),
-                  macOS: DarwinNotificationDetails(),
-                ),
-                payload: 'circle:$owner',
-              );
+            if (await localSetup && owner != null) {
+              await _displayCircle(message, owner);
             }
           } catch (_) {
             Logger.warning('Could not display a Circle update.');
@@ -167,10 +226,7 @@ class FcmService {
       await _notifications
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>()
-          ?.createNotificationChannel(
-            const AndroidNotificationChannel(
-                'guardian_circle', 'Private Circle updates'),
-          );
+          ?.createNotificationChannel(_circleChannel);
       final launch = await _notifications.getNotificationAppLaunchDetails();
       if (launch?.didNotificationLaunchApp == true) {
         open(launch?.notificationResponse?.payload);

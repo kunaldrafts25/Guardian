@@ -81,9 +81,9 @@ async function run() {
         if (pageName === "releases.html") {
           assert.ok(await page.getByText("Public Android release", {exact:true}).isVisible());
           assert.equal(await page.getByRole("link", {name:"Download signed APK", exact:true}).getAttribute("href"),
-            "https://github.com/kunaldrafts25/Guardian/releases/download/v3.0.0/Guardian-3.0.0-build9.apk");
+            "https://github.com/kunaldrafts25/Guardian/releases/download/v3.0.0/Guardian-3.0.0-build10.apk");
           assert.equal(await page.getByRole("link", {name:"SHA-256 checksum", exact:true}).getAttribute("href"),
-            "https://github.com/kunaldrafts25/Guardian/releases/download/v3.0.0/Guardian-3.0.0-build9.sha256");
+            "https://github.com/kunaldrafts25/Guardian/releases/download/v3.0.0/Guardian-3.0.0-build10.sha256");
         }
       }
       assert.deepEqual(failedAssets, []);
