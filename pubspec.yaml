@@ -1,7 +1,7 @@
 name: guardian
 description: "Guardian personal safety tools and nearby volunteer assistance."
 publish_to: 'none'
-version: 3.0.0+10
+version: 3.0.0+11
 
 environment:
   sdk: '>=3.4.4 <4.0.0'
@@ -121,5 +121,6 @@ flutter:
     - assets/images/onboarding/
     - assets/icons/
     - assets/animations/
+    - assets/fonts/poppins/
     # TFLite models (added when trained)
     # - assets/models/

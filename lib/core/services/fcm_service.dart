@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:guardian/core/utils/logger.dart';
 
@@ -18,6 +19,8 @@ class FcmService {
       AndroidNotificationChannel('guardian_circle', 'Private Circle updates');
   static const _androidSosDelivery = 'android_sos_v1';
   static const _androidSosNotificationId = 0x43534f53;
+  static const _androidInitialization =
+      AndroidInitializationSettings('ic_guardian_notification');
 
   static const _vapid = String.fromEnvironment('FIREBASE_WEB_VAPID_KEY');
   static String? fcmToken;
@@ -67,12 +70,13 @@ class FcmService {
       }
       final initialized = await _notifications.initialize(
         const InitializationSettings(
-          android: AndroidInitializationSettings('ic_launcher'),
+          android: _androidInitialization,
         ),
       );
       if (initialized == true) await _displayCircle(message, user.uid);
-    } catch (_) {
-      Logger.warning('Could not display a background Circle SOS.');
+    } catch (error) {
+      final code = error is PlatformException ? error.code : error.runtimeType;
+      debugPrint('Guardian could not display a background Circle SOS ($code).');
     }
   }
 
@@ -203,7 +207,7 @@ class FcmService {
     try {
       await _notifications.initialize(
         const InitializationSettings(
-          android: AndroidInitializationSettings('ic_launcher'),
+          android: _androidInitialization,
           iOS: DarwinInitializationSettings(
             requestAlertPermission: false,
             requestBadgePermission: false,
