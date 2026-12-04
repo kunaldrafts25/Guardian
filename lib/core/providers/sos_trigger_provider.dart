@@ -18,6 +18,7 @@ import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
 import 'package:guardian/core/services/sos_service.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/services/sos_gesture_detector.dart';
 import 'package:guardian/core/services/safety_service_bridge.dart';
 import 'package:guardian/core/utils/logger.dart';
@@ -396,6 +397,8 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
       state = state.copyWith(practiceSignal: source);
       return;
     }
+    if (GuardianBackend.directDownload && source != SosTriggerSource.tripleTap)
+      return;
     final emergency = _ref.read(emergencyProvider.notifier);
     if (countdown) {
       emergency.startGestureCountdown(source);

@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:guardian/core/services/safety_service_bridge.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:guardian/core/utils/logger.dart';
 import 'package:guardian/core/utils/validation_utils.dart';
@@ -72,7 +73,9 @@ class SosSettingsNotifier extends StateNotifier<SosSettings> {
 
   static const String _keyHardwareEnabled = 'sos_hardware_enabled';
   static bool get supportsHardwareSos =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !GuardianBackend.directDownload &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android;
 
   static const String _keyShakeEnabled = 'sos_shake_enabled';
   static const String _keyCountdown = 'sos_countdown';
@@ -102,12 +105,14 @@ class SosSettingsNotifier extends StateNotifier<SosSettings> {
 
       if (!mounted) return;
       state = SosSettings(
-        shakeToSosEnabled: prefs.getBool(_keyShakeEnabled) ?? false,
+        shakeToSosEnabled: !GuardianBackend.directDownload &&
+            (prefs.getBool(_keyShakeEnabled) ?? false),
         countdownSeconds: prefs.getInt(_keyCountdown) ?? 3,
         soundEnabled: prefs.getBool(_keySoundEnabled) ?? true,
         vibrationEnabled: prefs.getBool(_keyVibrationEnabled) ?? true,
         customMessage: prefs.getString(_keyCustomMessage) ?? '',
-        autoCallEmergency: emergencyNumber.isNotEmpty &&
+        autoCallEmergency: !GuardianBackend.directDownload &&
+            emergencyNumber.isNotEmpty &&
             (prefs.getBool(_keyAutoCall) ?? false),
         emergencyNumber: emergencyNumber,
       );

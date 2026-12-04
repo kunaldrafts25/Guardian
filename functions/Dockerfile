@@ -9,6 +9,7 @@ WORKDIR /app
 COPY functions/package.json functions/package-lock.json ./
 RUN npm ci --omit=dev --engine-strict --ignore-scripts && npm cache clean --force
 COPY functions/account_deletion.js functions/google_maps.js functions/index.js functions/nearby_push.js functions/nearby_safety.js functions/push_targets.js functions/standalone.js ./
+COPY functions/circle.js functions/circle_guest.html functions/circle_guest.js functions/staffed_places.js ./
 
 USER node
 EXPOSE 8085

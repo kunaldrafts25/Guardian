@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:guardian/core/services/fcm_service.dart';
 import 'package:guardian/core/services/power_optimization_service.dart';
 import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/utils/logger.dart';
@@ -17,10 +19,18 @@ import 'firebase_options.dart';
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await initializeFirebase();
+  await FcmService.displayBackgroundCircleSos(message);
 }
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  GoogleFonts.config.allowRuntimeFetching = false;
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString('assets/fonts/poppins/OFL.txt');
+    yield LicenseEntryWithLineBreaks(['Poppins'], license);
+  });
+  // Paint the emergency fallback before starting platform and Firebase work.
+  final startup = Completer<void>();
 
   unawaited(SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
@@ -30,12 +40,15 @@ void main() {
   }));
 
   runApp(GuardianStartup(
-    startup: _startGuardian(),
+    startup: startup.future,
     retryStartup: _startGuardian,
     readyApp: const ProviderScope(child: GuardianApp()),
     openDialer: (number) =>
         SosService.instance.callEmergencyServices(number: number),
   ));
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    startup.complete(_startGuardian());
+  });
 }
 
 class GuardianStartup extends StatefulWidget {

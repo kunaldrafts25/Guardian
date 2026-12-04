@@ -5,6 +5,8 @@
  * Fake Call Screen - Simulates incoming call UI
  */
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
@@ -24,6 +26,7 @@ class _FakeCallScreenState extends ConsumerState<FakeCallScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
+  Timer? _durationTimer;
   bool _isAnswered = false;
   int _callDuration = 0;
 
@@ -38,11 +41,16 @@ class _FakeCallScreenState extends ConsumerState<FakeCallScreen>
     _pulseAnimation = Tween<double>(begin: 1.0, end: 1.2).animate(
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isAnswered) unawaited(FakeCallService.setRinging(true));
+    });
   }
 
   @override
   void dispose() {
+    _durationTimer?.cancel();
     _pulseController.dispose();
+    unawaited(FakeCallService.setRinging(false));
     FakeCallService.endCall();
     super.dispose();
   }
@@ -50,15 +58,10 @@ class _FakeCallScreenState extends ConsumerState<FakeCallScreen>
   void _answerCall() {
     setState(() => _isAnswered = true);
     _pulseController.stop();
+    unawaited(FakeCallService.setRinging(false));
 
-    // Start call duration timer
-    Future.doWhile(() async {
-      await Future.delayed(const Duration(seconds: 1));
-      if (mounted && _isAnswered) {
-        setState(() => _callDuration++);
-        return true;
-      }
-      return false;
+    _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() => _callDuration++);
     });
   }
 
@@ -194,11 +197,15 @@ class _FakeCallScreenState extends ConsumerState<FakeCallScreen>
     required VoidCallback onPressed,
     double size = 60,
   }) {
-    return Column(
-      children: [
-        GestureDetector(
-          onTap: onPressed,
-          child: Container(
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: Colors.white,
+        padding: EdgeInsets.zero,
+      ),
+      child: Column(
+        children: [
+          Container(
             width: size,
             height: size,
             decoration: BoxDecoration(
@@ -207,10 +214,10 @@ class _FakeCallScreenState extends ConsumerState<FakeCallScreen>
             ),
             child: Icon(icon, color: Colors.white, size: size * 0.5),
           ),
-        ),
-        const SizedBox(height: 8),
-        Text(label, style: const TextStyle(color: Colors.white)),
-      ],
+          const SizedBox(height: 8),
+          Text(label),
+        ],
+      ),
     );
   }
 }

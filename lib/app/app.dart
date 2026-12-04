@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:guardian/app/routes.dart';
 import 'package:guardian/core/services/fcm_service.dart';
+import 'package:guardian/core/services/circle_service.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/services/nearby_help_service.dart';
 import 'package:guardian/core/services/connectivity_orchestrator.dart';
@@ -73,10 +74,17 @@ class _GuardianAppState extends ConsumerState<GuardianApp> {
             onPressed: () => ref.read(appRouterProvider).go(Routes.nearbyHelp),
           ),
         ));
+      }, onCircle: () {
+        if (mounted) ref.read(appRouterProvider).go(Routes.circle);
       }));
       _pushTokenChanges = FcmService.tokenChanges.listen(
-        (token) => unawaited(
-            NearbyHelpService.syncPushRegistration(refreshedToken: token)),
+        (token) {
+          unawaited(
+              NearbyHelpService.syncPushRegistration(refreshedToken: token));
+          final uid = ref.read(currentUserProvider)?.uid;
+          if (uid != null)
+            unawaited(CircleService.refreshNotifications(uid, token));
+        },
         onError: (Object error) =>
             unawaited(NearbyHelpService.syncPushRegistration()),
       );

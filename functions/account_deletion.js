@@ -42,7 +42,17 @@ async function removeCommunityData(db, uid) {
   for (const name of ["communityHelpers", "communitySenders", "mapsQuota", "communitySafetyLimits"]) {
     batch.delete(db.collection(name).doc(uid));
   }
+  batch.delete(db.collection("circlePush").doc(uid));
+  batch.delete(db.collection("circleLimits").doc(uid));
+  batch.delete(db.collection("pilotDuty").doc(uid));
   await batch.commit();
+  for (const [name, field, operator] of [
+    ["circlePairs", "owner", "=="], ["circlePairs", "recipient", "=="],
+    ["circleRequests", "owner", "=="], ["circleRequests", "audience", "array-contains"],
+    ["venueRequests", "owner", "=="], ["venueRequests", "handler", "=="],
+  ]) {
+    await deleteMatching(db, db.collection(name).where(field, operator, uid));
+  }
   await deleteMatching(db, db.collection("communityBlocks").where("users", "array-contains", uid));
   await deleteMatching(db, db.collection("communityReports").where("reporter", "==", uid));
   await deleteMatching(db, db.collection("communityReports").where("subject", "==", uid));

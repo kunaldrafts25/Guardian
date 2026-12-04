@@ -30,7 +30,9 @@ abstract class Routes {
   static const _privateDestinations = {
     deleteAccount,
     nearbyHelp,
+    staffedPlaces,
     contacts,
+    circle,
     map,
     settings,
     sosSettings,
@@ -42,8 +44,10 @@ abstract class Routes {
   // Main
   static const dashboard = '/dashboard';
   static const nearbyHelp = '/nearby-help';
+  static const staffedPlaces = '/staffed-places';
   static const emergency = '/emergency';
   static const contacts = '/contacts';
+  static const circle = '/circle';
   static const map = '/map';
   static const settings = '/settings';
   static const sosSettings = '/settings/sos';

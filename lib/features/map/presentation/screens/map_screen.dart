@@ -24,6 +24,7 @@ import 'package:guardian/core/services/places_search_service.dart';
 import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/providers/settings_provider.dart' as settings;
 import 'package:guardian/app/routes.dart';
+import 'direct_safety_map.dart';
 
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
@@ -42,7 +43,14 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (GuardianBackend.directDownload) return const _WalkingLinks();
+    if (GuardianBackend.directDownload) {
+      return DirectSafetyMap(
+        openDirections: () =>
+            Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => const _WalkingLinks(),
+        )),
+      );
+    }
     final locationState = ref.watch(locationProvider);
     final locationMode = ref.watch(settings.locationModeProvider);
     final safeZoneState = ref.watch(safeZoneProvider);
@@ -68,6 +76,11 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       appBar: AppBar(
         title: const Text('Safety Map'),
         actions: [
+          IconButton(
+            tooltip: 'Verified staffed places',
+            icon: const Icon(Icons.storefront_outlined),
+            onPressed: () => context.push(Routes.staffedPlaces),
+          ),
           IconButton(
             icon: const Icon(Icons.my_location),
             tooltip: 'Use my location',
@@ -810,7 +823,16 @@ class _WalkingLinksState extends ConsumerState<_WalkingLinks> {
     final name = _destination.text.trim();
     final destination = _coordinates ?? name;
     return Scaffold(
-      appBar: AppBar(title: const Text('Walking directions')),
+      appBar: AppBar(
+        title: const Text('Walking directions'),
+        actions: [
+          IconButton(
+            tooltip: 'Verified staffed places',
+            icon: const Icon(Icons.storefront_outlined),
+            onPressed: () => context.push(Routes.staffedPlaces),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

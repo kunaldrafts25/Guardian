@@ -2,9 +2,9 @@
   <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="104" height="104" alt="Guardian app icon">
 </p>
 
-<h1 align="center">Guardian</h1>
+<h1 align="center">Guardian 3</h1>
 
-<p align="center"><strong>Personal safety tools that connect you with trusted contacts and nearby volunteers.</strong></p>
+<p align="center"><strong>Personal safety tools for reaching trusted contacts and finding staffed help where available.</strong></p>
 
 <p align="center">
   <a href="https://kunaldrafts25.github.io/guardian-downloads/">Official website</a> ·
@@ -25,10 +25,10 @@
   <a href="https://kunaldrafts25.github.io/guardian-downloads/"><img src="distribution/pages/guardian-together.jpg" width="760" alt="Guardian launch artwork"></a>
 </p>
 
-Guardian brings together an SOS control, trusted-contact texts, and Nearby Help, an opt-in service that can invite eligible volunteers in the area. A requester can decide whether to share a precise pin. The app also includes walking directions, arrival check-ins, saved Safe Zones, and an emergency dialer you can open without signing in.
+Guardian brings together manual SOS, trusted-contact texts, Guardian Circle, Safety Trips, and an emergency dialer you can open without signing in. The 3.0 source includes an offline help card and tools for an invite-only staffed pilot.
 
 > [!IMPORTANT]
-> **Guardian 2.1.1 is available for Android.** Nearby Help is open to verified accounts. In an emergency, contact local emergency services directly when you can. Guardian never automatically dispatches police, ambulance, or other public emergency services.
+> **The official download page lists the current signed Android release.** For emergencies in India, call 112 using your phone.
 
 [Downloads](#downloads-and-status) · [How Guardian works](#how-guardian-works) · [Privacy](#privacy-and-delivery) · [Architecture](#architecture) · [Run locally](#run-locally) · [Verification](#verification) · [Contributing](#contributing)
 
@@ -37,8 +37,8 @@ Guardian brings together an SOS control, trusted-contact texts, and Nearby Help,
 | Distribution | What is available |
 | --- | --- |
 | 🌐 **Public website** | The [Guardian download site](https://kunaldrafts25.github.io/guardian-downloads/) has the Android release status, installation guidance, privacy policy, and support. |
-| 📦 **GitHub developer preview** | The [versioned preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) contains source downloads, a static website ZIP, the verified backend image archive, checksums, and release notes. |
-| 🤖 **Android** | [Download the signed public APK and checksum](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.1.1). The [official download page](https://kunaldrafts25.github.io/guardian-downloads/releases.html#download) has installation and update instructions. |
+| 📦 **GitHub releases** | Each Android release lists its version, installation notes, signed APK and matching checksum. [Latest published release](https://github.com/kunaldrafts25/Guardian/releases/latest) |
+| 🤖 **Android** | The official download page lists the current signed APK, checksum, and installation instructions. [Guardian Android downloads](https://kunaldrafts25.github.io/guardian-downloads/releases.html#download) |
 | 🍎 **iOS** | Flutter client source and platform integration are in the repo. Public TestFlight and App Store builds are pending. |
 | 🖥️ **Web app** | The Flutter client can run locally against Firebase emulators. The public website is a separate static site. |
 | 🐳 **Backend image** | A tagged OCI image packages the standalone Nearby Help service. See [backend package](#backend-package) for what it contains and how to run it. |
@@ -48,24 +48,23 @@ Guardian brings together an SOS control, trusted-contact texts, and Nearby Help,
 | Feature | What you can do |
 | --- | --- |
 | **SOS and practice** | Start SOS from the Emergency screen, cancel it during setup, or use practice to learn the controls without sending an alert. Open the emergency dialer directly in the app. |
-| **Guardian Circle** | Save up to five trusted contacts. Use a prefilled SMS draft or copy the SOS text. The Android build with approved SMS permission can send automatically when the user has granted permission. |
-| **Nearby Help** | Ask opted-in volunteers near the SOS location for help. Review accepts and choose whether to share an exact pin or public meeting point with an eligible helper. |
-| **Walking directions** | Search for a destination or choose a saved Safe Zone, open walking navigation in Google Maps, and set an arrival check-in. Map warnings reflect the directions provider and available data. |
-| **Arrival check-ins** | Set a timer and mark yourself safe on arrival. Overdue text delivery depends on the configured Android SMS mode, permissions, and whether the app can run. |
+| **Guardian Circle** | Invite a trusted person by verified email. When they consent, send a private SOS or Stay with me request and see when they reply. Saved phone contacts can receive a text you send from your messaging app. |
+| **Nearby Help** | During an approved staffed pilot, request help explicitly. Responders receive an approximate area. A staffed desk can confirm a public entrance and a time window. |
+| **Safety Map** | Explore the street map without entering an address. You can center it on your location, view verified staffed entrances where a pilot operates, and open walking directions for an entrance. |
+| **Quiet and offline help** | Choose a text-only request for a trusted contact. If you cannot speak or have no data, open the English or Hindi help card from emergency tools and show it to someone nearby. |
+| **Safety Trips** | Set an arrival deadline and choose a trusted contact. The server can notify that contact after a missed check-in once the timer is synced. |
 | **Safe Zones** | Save places such as home or work. Monitoring uses available location fixes and waits when GPS uncertainty overlaps a zone boundary. |
-| **Android SOS gesture** | Enable the Android safety service to use three rapid changes in screen state as an SOS trigger on supported devices. Verify the gesture in practice on your own phone with the service running. |
+| **Android SOS gesture** | Check Emergency SOS in Android Settings. Availability and the side-button gesture vary by phone. |
 
 ### Nearby Help from SOS to closure
 
-1. A verified user creates an SOS while online. A willing helper turns on **Available to help** and shares a recent location for matching.
-2. The backend can invite up to **25** eligible helpers within **800 m**. A helper’s availability lasts **15 minutes**. Nearby Help remains available in the app if a push is missed.
-3. The initial invitation exposes an approximate area. At least two eligible helpers must accept before the requester can grant an exact pin or public meeting point to one selected helper.
-4. A precise share expires after **five minutes** or when the SOS ends, whichever comes first. Eligibility is rechecked before the helper can open directions.
-5. **I’m Safe** ends the local SOS and requests backend closure. If the connection drops, Guardian saves the closure request and retries. Helpers may see the request until closure is confirmed or it expires.
+1. An invited requester selects Nearby Help while online. A responder needs an approved, current partner shift.
+2. A responder sees the approximate area and can accept or withdraw. Choose a staffed public place to meet.
+3. Acceptance leaves the request open. Only the requester can mark themselves safe. A request that expires leaves safety unconfirmed.
 
 ## Privacy and delivery
 
-- **Location.** Availability is opt-in and time-limited. Nearby invitations show a coarse area. A precise pin requires an explicit share and expires.
+- **Location.** When you share a recent location with an SOS, the accepted Circle contact you selected can open it while the request is active. Nearby volunteers receive only a coarse area. A staffed desk receives your chosen functional needs. Review any location in a text draft before sending it.
 - **Trusted contacts.** The direct-download Android build opens a text draft for the user to send. A supported automatic-SMS build can report phone-side submission, while carrier delivery may remain unknown.
 - **Push.** Firebase Cloud Messaging submission confirms acceptance by the service. Handset receipt depends on network access, device settings, and the operating system.
 - **Safe Zones and routes.** Saved zones are places you choose. Route guidance is subject to map coverage and current conditions.
@@ -80,18 +79,18 @@ flowchart LR
     App["Flutter app"]
     Native["Android and iOS device integrations"]
     Auth["Firebase Authentication"]
-    API["Nearby Help service"]
+    API["Guardian HTTPS service"]
     Store[("Cloud Firestore")]
     Push["Firebase Cloud Messaging"]
-    Volunteers["Opted-in volunteers"]
-    Maps["Google Maps"]
+    Recipients["Chosen Circle contacts or eligible pilot responders"]
+    Maps["OpenStreetMap tiles and external directions"]
 
     App --> Native
     App --> Auth
     App -->|Authenticated requests| API
     API --> Store
     API --> Push
-    Push --> Volunteers
+    Push --> Recipients
     App --> Maps
 ~~~
 
@@ -160,13 +159,7 @@ The Android direct-download configuration sets `GUARDIAN_DIRECT_DOWNLOAD=true` a
 
 The container runs the standalone Nearby Help entry point as an unprivileged user. Public dispatch defaults to disabled. The service expects separate Firebase project credentials for live operation and an HTTPS reverse proxy for external access. The packaged port is `8085`.
 
-Download the Linux `amd64` image archive from the [developer preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) and load it into Docker. The matching registry tag is `ghcr.io/kunaldrafts25/guardian-backend:2.0.0-preview.2`.
-
-~~~sh
-docker load --input guardian-backend-2.0.0-preview.2-linux-amd64.tar.gz
-~~~
-
-You can also build and start the image locally from the checked-out source.
+For a published backend version, use the matching image tag shown in GitHub Packages. To run the backend from this checkout, build and start the image locally. [Guardian backend packages](https://github.com/kunaldrafts25/Guardian/packages)
 
 ~~~sh
 docker build --file functions/Dockerfile --tag guardian-backend:local .
@@ -182,9 +175,9 @@ In another terminal, `curl http://127.0.0.1:8085/healthz` checks process readine
 
 [hostless.yaml](hostless.yaml) builds the `functions` container and configures a single replica with an HTTP health check at `/healthz`. Guardian listens on the platform-assigned `PORT`. Firebase Authentication, Firestore and Cloud Messaging continue to use `guardian-70059`.
 
-Set `GCLOUD_PROJECT=guardian-70059`, `GUARDIAN_PUBLIC_PILOT=false` and `GUARDIAN_PILOT_UIDS` to the comma-separated Firebase UIDs of the invited test accounts. Set `GUARDIAN_FIREBASE_SERVICE_ACCOUNT_JSON` as a private runtime secret using a dedicated service identity with the Firebase permissions needed by the backend. Keep service credentials out of source, the container image, and the APK.
+Set `GCLOUD_PROJECT=guardian-70059`. Use `GUARDIAN_ENABLE_STAFFED_PILOT=true` and an approved `GUARDIAN_PILOT_UIDS` cohort for a staffed pilot. Set `GUARDIAN_FIREBASE_SERVICE_ACCOUNT_JSON` as a private runtime secret using a dedicated service identity.
 
-Before sharing a pilot APK, check that the HTTPS endpoint reports `publicDispatch: false` and `inviteOnlyPilot: true`, rejects SOS requests without a Firebase token, and accepts a controlled SOS from an invited account. Check push delivery and closure after an idle interval and a restart. Set the verified HTTPS origin as `GUARDIAN_BACKEND_URL` in the private Android build config and run `python scripts/release_preflight.py android --direct-download --closed-pilot`.
+Set the verified HTTPS origin as `GUARDIAN_BACKEND_URL` in the private Android build config. Run `python scripts/release_preflight.py android --direct-download` for public distribution with staffed dispatch disabled. Add `--closed-pilot` when preparing an invite-only pilot. Preflight checks Circle protocol 1, the requested dispatch mode, and the authentication response from Circle, Staffed Places, and Nearby Help. For a pilot, also verify a request from a controlled invited account. Check push delivery and closure after an idle interval and a restart.
 
 ## Verification
 

@@ -15,6 +15,18 @@ import 'package:guardian/core/models/user_model.dart';
 import 'package:guardian/core/providers/settings_provider.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/widgets/privacy_policy_link.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+final _appVersionProvider = FutureProvider.autoDispose<String?>((ref) async {
+  try {
+    final info =
+        await PackageInfo.fromPlatform().timeout(const Duration(seconds: 5));
+    final version = info.version.trim();
+    return version.isEmpty ? null : version;
+  } catch (_) {
+    return null;
+  }
+});
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -23,6 +35,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final themeMode = ref.watch(themeModeProvider);
     final locationMode = ref.watch(locationModeProvider);
+    final appVersion = ref.watch(_appVersionProvider).valueOrNull;
 
     return Scaffold(
       appBar: AppBar(
@@ -151,14 +164,19 @@ class SettingsScreen extends ConsumerWidget {
                   leading: const Icon(Icons.info_outline),
                   title: const Text('About Guardian'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showAboutDialog(
+                  onTap: () => showDialog<void>(
                     context: context,
-                    applicationName: 'Guardian',
-                    applicationVersion: '2.0.0',
-                    children: const [
-                      Text(
-                          'Personal safety tools and nearby volunteer assistance.')
-                    ],
+                    builder: (_) => Consumer(
+                      builder: (context, ref, child) => AboutDialog(
+                        applicationName: 'Guardian',
+                        applicationVersion:
+                            ref.watch(_appVersionProvider).valueOrNull,
+                        children: const [
+                          Text(
+                              'Personal safety tools and nearby volunteer assistance.')
+                        ],
+                      ),
+                    ),
                   ),
                 ),
                 const Divider(height: 1),
@@ -193,15 +211,16 @@ class SettingsScreen extends ConsumerWidget {
           ),
 
           const SizedBox(height: 24),
-          Center(
-            child: Text(
-              'Guardian v2.0.0',
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: Colors.grey),
+          if (appVersion != null)
+            Center(
+              child: Text(
+                'Guardian v$appVersion',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: Colors.grey),
+              ),
             ),
-          ),
           const SizedBox(height: 24),
         ],
       ),

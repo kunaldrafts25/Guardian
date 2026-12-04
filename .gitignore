@@ -101,3 +101,7 @@ functions/node_modules/
 firebase-debug*.log
 firestore-debug*.log
 functions/.secret.local
+
+# Local release planning
+/TASKS.md
+/HANDOFF.md

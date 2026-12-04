@@ -5,10 +5,12 @@
  * SOS Settings Screen - Configure SOS behavior
  */
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:guardian/app/theme/app_theme.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
 import 'package:guardian/core/providers/sos_trigger_provider.dart';
 import 'package:guardian/core/services/sos_service.dart';
@@ -40,7 +42,28 @@ class SosSettingsScreen extends ConsumerWidget {
               onTap: () => _openPractice(context, ref),
             ),
           ),
-          if (SosTriggerNotifier.supportsSensorTriggers)
+          if (GuardianBackend.directDownload &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android)
+            ListTile(
+              leading: const Icon(Icons.phone_android),
+              title: const Text('Power-button Emergency SOS'),
+              subtitle: const Text(
+                'Open Android Settings and search for Emergency SOS. Follow the setup on your phone to see which actions it supports.',
+              ),
+              trailing: const Icon(Icons.open_in_new),
+              onTap: () async {
+                final opened = await SosService.openAndroidSosSettings();
+                if (!opened && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text(
+                        'Open Android Settings and search for Emergency SOS.'),
+                  ));
+                }
+              },
+            ),
+          if (!GuardianBackend.directDownload &&
+              SosTriggerNotifier.supportsSensorTriggers)
             Card(
               child: Column(
                 children: [
@@ -291,19 +314,20 @@ class SosSettingsScreen extends ConsumerWidget {
                     }
                   },
                 ),
-                const Divider(height: 1),
-                SwitchListTile(
-                  title: const Text('Open dialer after SOS'),
-                  subtitle: Text(settings.emergencyNumber.isEmpty
-                      ? 'Set a local emergency number to enable this.'
-                      : 'Opens ${settings.emergencyNumber} in your phone app. Confirm the call there.'),
-                  value: settings.autoCallEmergency,
-                  onChanged: settings.emergencyNumber.isEmpty
-                      ? null
-                      : ref
-                          .read(sosSettingsProvider.notifier)
-                          .setAutoCallEmergency,
-                ),
+                if (!GuardianBackend.directDownload) const Divider(height: 1),
+                if (!GuardianBackend.directDownload)
+                  SwitchListTile(
+                    title: const Text('Open dialer after SOS'),
+                    subtitle: Text(settings.emergencyNumber.isEmpty
+                        ? 'Set a local emergency number to enable this.'
+                        : 'Opens ${settings.emergencyNumber} in your phone app. Confirm the call there.'),
+                    value: settings.autoCallEmergency,
+                    onChanged: settings.emergencyNumber.isEmpty
+                        ? null
+                        : ref
+                            .read(sosSettingsProvider.notifier)
+                            .setAutoCallEmergency,
+                  ),
               ],
             ),
           ),

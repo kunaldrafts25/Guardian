@@ -89,7 +89,7 @@ jobs:
         run: |
           npx --yes "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:exec --config firebase.spark.json \
             --project demo-guardian --only auth,firestore \
-            'node functions/test_support/standalone_smoke.cjs --public && node functions/test_support/standalone_smoke.cjs'
+            'node functions/test_support/standalone_smoke.cjs'
       - if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
@@ -147,6 +147,11 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get --enforce-lockfile
+      - name: Set Gradle memory for parallel Android artifact transforms
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g" >> "$HOME/.gradle/gradle.properties"
+          echo "org.gradle.workers.max=2" >> "$HOME/.gradle/gradle.properties"
       - name: Build unsigned release bundle and exercise production Dart mode
         run: >-
           flutter build appbundle --release --no-pub --android-skip-build-dependency-validation

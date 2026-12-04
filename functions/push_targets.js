@@ -1,6 +1,7 @@
 const {distanceBetween} = require("geofire-common");
 const {Timestamp} = require("firebase-admin/firestore");
 const {withoutBlocked} = require("./nearby_safety");
+const {dutyFor} = require("./staffed_places");
 
 function active(data, now = Date.now()) {
   return Boolean(data && !data.closed && data.expiresAt instanceof Timestamp &&
@@ -23,9 +24,13 @@ async function nearbyPushTargets(db, invited, location, radius, now = Date.now()
   const candidates = owner ? await withoutBlocked(db, owner, invited) : invited;
   if (!candidates.length) return [];
   const helpers = await db.getAll(...candidates.map(uid => db.collection("communityHelpers").doc(uid)));
-  const inRange = helpers.filter(doc => {
+  const approved = process.env.GUARDIAN_STANDALONE === "true"
+    ? await Promise.all(helpers.map(doc => dutyFor(db, doc.id, now))) : null;
+  const inRange = helpers.filter((doc, index) => {
     const helper = doc.data();
-    return active(helper, now) && helper.installationId &&
+    const duty = approved?.[index];
+    return (!approved || duty?.id === helper?.venue && ["staff", "volunteer"].includes(duty?.role)) &&
+      active(helper, now) && helper.installationId &&
       distanceMeters(helper.location, location) <= radius;
   });
   if (!inRange.length) return [];

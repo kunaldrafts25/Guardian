@@ -1,7 +1,7 @@
 name: guardian
 description: "Guardian personal safety tools and nearby volunteer assistance."
 publish_to: 'none'
-version: 2.1.1+5
+version: 3.0.0+11
 
 environment:
   sdk: '>=3.4.4 <4.0.0'
@@ -63,6 +63,7 @@ dependencies:
   # Core Utilities
   # ═══════════════════════════════════════════════
   shared_preferences: ^2.2.2
+  package_info_plus: ^8.3.1
   flutter_secure_storage: ^9.2.3     # Emergency contacts stored encrypted
   permission_handler: ^11.2.0
   url_launcher: ^6.2.4               # Emergency call + iOS SMS fallback
@@ -91,6 +92,8 @@ dependencies:
   json_annotation: ^4.9.0
   cloud_functions: ^5.6.0
   google_maps_flutter: ^2.5.3
+  flutter_map: 8.2.2
+  latlong2: 0.9.1
 
 dev_dependencies:
   flutter_test:
@@ -118,5 +121,6 @@ flutter:
     - assets/images/onboarding/
     - assets/icons/
     - assets/animations/
+    - assets/fonts/poppins/
     # TFLite models (added when trained)
     # - assets/models/

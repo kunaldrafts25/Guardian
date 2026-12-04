@@ -21,6 +21,9 @@ import 'package:guardian/app/theme/app_theme.dart';
 import 'package:guardian/core/providers/emergency_provider.dart';
 import 'package:guardian/core/providers/sos_settings_provider.dart';
 import 'package:guardian/core/providers/contacts_provider.dart';
+import 'package:guardian/features/contacts/presentation/screens/circle_screen.dart';
+import 'package:guardian/core/services/guardian_backend.dart';
+import 'offline_help_card.dart';
 import 'package:guardian/core/providers/sos_trigger_provider.dart';
 import 'package:guardian/core/services/sos_sound_service.dart';
 import 'package:guardian/core/utils/validation_utils.dart';
@@ -225,6 +228,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
     final stopping = emergencyState.state == SosState.resolving;
     final deliveries = emergencyState.sosAlert?.contactStatuses ?? [];
     final nearby = emergencyState.sosAlert?.nearbyHelp;
+    final circleSos = emergencyState.sosAlert?.circleSos;
     final alertId = emergencyState.sosAlert?.id;
     final owner = ref.watch(currentUserProvider.select((user) => user?.uid));
     final location = emergencyState.currentLocation;
@@ -258,6 +262,17 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                       onPressed: closures.flush, child: const Text('Retry')),
                 ),
               if (!isActive) ...[
+                TextButton.icon(
+                  onPressed: () => openOfflineHelpCard(context),
+                  icon: const Icon(Icons.chat_outlined),
+                  label: const Text('Show this screen for help'),
+                ),
+                if (emergencyNumber.isEmpty)
+                  FilledButton.icon(
+                    onPressed: () => _openEmergencyDialer(indiaEmergencyNumber),
+                    icon: const Icon(Icons.call),
+                    label: const Text('Call 112 (India)'),
+                  ),
                 TextButton.icon(
                   onPressed: () => _openEmergencyDialer(emergencyNumber),
                   icon: const Icon(Icons.call),
@@ -305,12 +320,56 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                     ),
                   ),
                 if (sending || stopping) const LinearProgressIndicator(),
+                if (circleSos != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      switch (circleSos) {
+                        CircleSosStatus.sending =>
+                          'Opening your private Circle SOS…',
+                        CircleSosStatus.open =>
+                          'Circle SOS is open. Waiting for an accurate location.',
+                        CircleSosStatus.locationShared =>
+                          'Circle SOS is open and your contact can see your location.',
+                        CircleSosStatus.expired =>
+                          'This Circle SOS has expired. Send a text or use the emergency dialer if you still need help.',
+                        CircleSosStatus.unconfirmed =>
+                          'Circle SOS could not be confirmed. Check Guardian Circle or send a text.',
+                      },
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                if (owner != null &&
+                    alertId != null &&
+                    !sending &&
+                    !stopping &&
+                    circleSos != CircleSosStatus.sending)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CircleScreen(
+                          initialKind: 'sos',
+                          sosId: alertId,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.people_outline),
+                    label: Text(circleSos == CircleSosStatus.open ||
+                            circleSos == CircleSosStatus.locationShared ||
+                            circleSos == CircleSosStatus.expired
+                        ? 'View Circle SOS'
+                        : 'Send Guardian Circle alert'),
+                  ),
                 const SizedBox(height: 24),
                 Row(
                   children: [
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: () => _openEmergencyDialer(emergencyNumber),
+                        onPressed: () => _openEmergencyDialer(
+                            emergencyNumber.isEmpty
+                                ? indiaEmergencyNumber
+                                : emergencyNumber),
                         style: ElevatedButton.styleFrom(
                           backgroundColor:
                               const Color.fromRGBO(255, 255, 255, 0.2),
@@ -319,7 +378,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                         ),
                         icon: const Icon(Icons.local_police),
                         label: Text(emergencyNumber.isEmpty
-                            ? 'Call Emergency'
+                            ? 'Call 112 (India)'
                             : 'Call $emergencyNumber'),
                       ),
                     ),
@@ -347,12 +406,18 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                     ),
                   ],
                 ),
-                if (emergencyNumber.isNotEmpty)
+                if (emergencyNumber.isNotEmpty &&
+                    emergencyNumber != indiaEmergencyNumber)
                   TextButton(
-                    onPressed: () => _openEmergencyDialer(''),
+                    onPressed: () => _openEmergencyDialer(indiaEmergencyNumber),
                     style: TextButton.styleFrom(foregroundColor: Colors.white),
-                    child: const Text('Use another local number'),
+                    child: const Text('Call 112 (India)'),
                   ),
+                TextButton(
+                  onPressed: () => _openEmergencyDialer(''),
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  child: const Text('Use another local number'),
+                ),
 
                 const SizedBox(height: 16),
                 OutlinedButton(
@@ -588,7 +653,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Hold SOS or tap it three times to contact your emergency contacts and request nearby help when signed in.',
+                  GuardianBackend.directDownload
+                      ? 'Hold SOS or tap it three times to start a countdown. You can then choose who to alert.'
+                      : 'Hold SOS or tap it three times to contact your emergency contacts and request nearby help when signed in.',
                   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                         color: Colors.grey,
                       ),
@@ -784,7 +851,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                         ),
                         const SizedBox(height: 12),
                         _buildInfoRow(Icons.location_on,
-                            'Nearby helpers get directions only after two helpers accept'),
+                            'Nearby responders receive an approximate area.'),
                         _buildInfoRow(
                             Icons.people, 'Nearby Guardians are alerted'),
                         _buildInfoRow(Icons.sms,

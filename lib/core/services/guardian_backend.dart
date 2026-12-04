@@ -5,6 +5,11 @@ class GuardianBackend {
       bool.fromEnvironment('GUARDIAN_DIRECT_DOWNLOAD');
   static const _endpoint = String.fromEnvironment('GUARDIAN_BACKEND_URL');
 
+  static Uri? get httpsOrigin {
+    final uri = Uri.tryParse(_endpoint);
+    return uri?.scheme == 'https' && uri!.hasAuthority ? uri : null;
+  }
+
   static HttpsCallable callable(String name, HttpsCallableOptions options) {
     final functions = FirebaseFunctions.instance;
     if (_endpoint.isEmpty) {

@@ -3,23 +3,44 @@ const {getAuth} = require("firebase-admin/auth");
 const {getAppCheck} = require("firebase-admin/app-check");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {parseArgs} = require("node:util");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
 
 process.env.GUARDIAN_STANDALONE = "true";
 const endpoints = require("./index");
+const {circle, guestReply, processCircleWork} = require("./circle");
+const {staffedPlaces, staffedPilotEnabled} = require("./staffed_places");
+const guestAssets = {
+  "/circle": ["circle_guest.html", "text/html; charset=utf-8"],
+  "/circle.js": ["circle_guest.js", "text/javascript; charset=utf-8"],
+};
 const operations = new Set([
   "setHelperAvailability", "syncHelperPushRegistration", "requestNearbyHelp", "listNearbyHelp",
   "acceptNearbyHelp", "setNearbyPinSharing", "submitNearbyConcern", "closeNearbyHelp",
-  "requestAccountDeletion",
+  "extendNearbyHelp", "suspendNearbyHelp",
+  "requestAccountDeletion", "circle", "staffedPlaces",
 ]);
 const pilot = new Set([
   process.env.GUARDIAN_PILOT_UIDS ?? "",
   process.env.GUARDIAN_ADDITIONAL_PILOT_UIDS ?? "",
 ].flatMap(value => value.split(",").map(uid => uid.trim()).filter(Boolean)));
-const publicPilot = process.env.GUARDIAN_PUBLIC_PILOT === "true";
 const enforceAppCheck = process.env.GUARDIAN_ENFORCE_APP_CHECK === "true";
 const quotas = new Map();
+const guestQuotas = new Map();
 const maxRequests = 60;
 const minute = 60_000;
+
+function allowRequest(buckets, key, maximum) {
+  const now = Date.now();
+  for (const [id, quota] of buckets) {
+    if (quota.until <= now) buckets.delete(id);
+  }
+  const quota = buckets.get(key) ?? {until: now + minute, count: 0};
+  if (quota.count >= maximum || (!buckets.has(key) && buckets.size >= 500)) return false;
+  quota.count++;
+  buckets.set(key, quota);
+  return true;
+}
 
 async function readBody(request) {
   let size = 0;
@@ -46,13 +67,39 @@ function fail(response, code, status, message, details) {
 }
 
 async function handle(request, response) {
-  const dispatchEnabled = process.env.GUARDIAN_PAUSE_DISPATCH !== "true";
+  const dispatchEnabled = staffedPilotEnabled() && pilot.size > 0;
   if (request.method === "GET" && request.url === "/healthz") {
     return send(response, 200, {
       service: "guardian-nearby-help",
-      publicDispatch: publicPilot && dispatchEnabled,
-      inviteOnlyPilot: !publicPilot && pilot.size > 0 && dispatchEnabled,
+      circleProtocol: 1,
+      publicDispatch: false,
+      inviteOnlyPilot: dispatchEnabled,
     });
+  }
+  if (request.method === "GET" && Object.hasOwn(guestAssets, request.url)) {
+    const [file, type] = guestAssets[request.url];
+    response.writeHead(200, {
+      "Content-Type": type, "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    });
+    return response.end(readFileSync(join(__dirname, file)));
+  }
+  if (request.method === "POST" && request.url === "/v1/circleGuest") {
+    if (!allowRequest(guestQuotas, request.socket.remoteAddress, 120)) {
+      return fail(response, 429, "RESOURCE_EXHAUSTED", "Try again shortly.");
+    }
+    const {data} = await readBody(request) ?? {};
+    if (!data || typeof data !== "object") return fail(response, 400, "INVALID_ARGUMENT", "Invalid link.");
+    // Secure capability URLs are carried in the fragment and only sent in the POST body.
+    // Invalid forms are rejected before any database lookup.
+    try {
+      return send(response, 200, {result: await guestReply(data)});
+    } catch (error) {
+      const code = error.httpErrorCode;
+      if (code) return fail(response, code.status, code.canonicalName, error.message);
+      return fail(response, 500, "INTERNAL", "Guardian could not finish the request.");
+    }
   }
   const name = request.url?.match(/^\/v1\/([a-zA-Z]+)$/)?.[1];
   if (request.method !== "POST" || !operations.has(name)) {
@@ -68,30 +115,23 @@ async function handle(request, response) {
   if (!token || token.firebase?.sign_in_provider === "anonymous") {
     return fail(response, 401, "UNAUTHENTICATED", "Sign in again.");
   }
-  const memberRequired = !["requestAccountDeletion", "closeNearbyHelp", "setHelperAvailability"].includes(name);
-  if (memberRequired && !publicPilot && !pilot.has(token.uid)) {
+  const memberRequired = !["requestAccountDeletion", "closeNearbyHelp", "setHelperAvailability", "circle"].includes(name);
+  if (memberRequired && !pilot.has(token.uid)) {
     return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
       {reason: "nearby-invite-required"});
   }
-  if (publicPilot && name === "requestNearbyHelp" && !token.email_verified && !token.phone_number) {
+  if (["requestNearbyHelp", "staffedPlaces"].includes(name) && !token.email_verified && !token.phone_number) {
     return fail(response, 403, "PERMISSION_DENIED", "Verify your email or phone before requesting Nearby Help.",
       {reason: "nearby-verification-required"});
   }
-  const now = Date.now();
-  for (const [uid, quota] of quotas) {
-    if (quota.until <= now) quotas.delete(uid);
-  }
-  const quota = quotas.get(token.uid) ?? {until: now + minute, count: 0};
-  if (quota.count >= maxRequests || (!quotas.has(token.uid) && quotas.size >= 500)) {
+  if (!allowRequest(quotas, token.uid, maxRequests)) {
     return fail(response, 429, "RESOURCE_EXHAUSTED", "Try again shortly.");
   }
-  quota.count++;
-  quotas.set(token.uid, quota);
   const body = await readBody(request);
   if (body == null || typeof body.data !== "object" || body.data === null || Array.isArray(body.data)) {
     return fail(response, 400, "INVALID_ARGUMENT", "Send a callable data object under 8 KB.");
   }
-  if (name === "setHelperAvailability" && body.data.available !== false && !publicPilot && !pilot.has(token.uid)) {
+  if (name === "setHelperAvailability" && body.data.available !== false && !pilot.has(token.uid)) {
     return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
       {reason: "nearby-invite-required"});
   }
@@ -104,13 +144,21 @@ async function handle(request, response) {
     }
   }
   try {
-    if (name === "setHelperAvailability" && body.data.available === true && !dispatchEnabled) {
+    if ((name === "requestNearbyHelp" ||
+        name === "setHelperAvailability" && body.data.available === true) && !dispatchEnabled) {
       return fail(response, 400, "FAILED_PRECONDITION", "Nearby Help dispatch is paused.",
         {reason: "nearby-dispatch-paused"});
     }
-    const result = await endpoints[name].run({auth: {uid: token.uid, token}, app, data: body.data});
+    const context = {auth: {uid: token.uid, token}, app, data: body.data};
+    const result = await (name === "circle" ? circle(context)
+      : name === "staffedPlaces" ? staffedPlaces(context) : endpoints[name].run(context));
+    if (name === "circle" && body.data.action === "create" && result.kind === "sos" && result.state === "open") {
+      void getFirestore().collection("circleRequests").doc(result.id).get()
+        .then(doc => processCircleWork(doc, "nextPushAt"))
+        .catch(() => console.error("Circle SOS push will be retried by the worker"));
+    }
     return send(response, 200, {
-      result: name === "listNearbyHelp" ? {...result, dispatchEnabled} : result,
+      result: name === "listNearbyHelp" ? {...result, dispatchEnabled, staffedPilot: true} : result,
     });
   } catch (error) {
     const code = error.httpErrorCode;
@@ -120,21 +168,31 @@ async function handle(request, response) {
   }
 }
 
-function startWorkers() {
-  const db = getFirestore();
+function startWorkers(db = getFirestore()) {
   const {matchHelper, sendNearbyPush} = endpoints.standaloneWorkers;
   const collections = ["communityAlerts", "communityHelpers", "communityInstallations",
-    "communityReports", "communitySenders", "communitySafetyLimits", "accountDeletions"];
+    "communityReports", "communitySenders", "communitySafetyLimits", "circlePairs",
+    "circleRequests", "circlePush", "circleLimits", "venueRequests", "accountDeletions"];
   let running = false;
-  let cleanupDue = 0;
+  const cleanupDue = new Map();
+  const batchSize = 25;
 
   async function batch(label, query, work) {
     try {
-      for (const doc of (await query.limit(25).get()).docs) {
-        try { await work(doc); } catch { console.error("Guardian worker will retry", label); }
+      const {docs} = await query.limit(batchSize).get();
+      let needsRetry = docs.length === batchSize;
+      for (const doc of docs) {
+        try {
+          await work(doc);
+        } catch {
+          needsRetry = true;
+          console.error("Guardian worker will retry", label);
+        }
       }
+      return needsRetry;
     } catch {
       console.error("Guardian worker query failed", label);
+      return true;
     }
   }
 
@@ -143,7 +201,7 @@ function startWorkers() {
     running = true;
     try {
       const now = Date.now();
-      if (process.env.GUARDIAN_PAUSE_DISPATCH !== "true") {
+      if (staffedPilotEnabled() && pilot.size > 0) {
         await batch("matching", db.collection("communityHelpers").where("matchPending", "==", true), async doc => {
           if (doc.get("expiresAt").toMillis() > now) await matchHelper(doc.id, doc.data());
           await doc.ref.update({matchPending: false}, {lastUpdateTime: doc.updateTime});
@@ -158,12 +216,16 @@ function startWorkers() {
       }
       await batch("account deletion", db.collection("accountDeletions").where("pending", "==", true),
         data => endpoints.processAccountDeletion.run({data, params: {uid: data.id}}));
-      if (cleanupDue <= now) {
-        cleanupDue = now + minute;
-        for (const name of collections) {
-          await batch("expiry", db.collection(name).where("expiresAt", "<=", Timestamp.fromMillis(now)),
-            doc => doc.ref.delete({lastUpdateTime: doc.updateTime}));
-        }
+      for (const field of ["backupAt", "nextPushAt"]) {
+        await batch("Circle", db.collection("circleRequests").where(field, ">", 0)
+          .where(field, "<=", now), doc => processCircleWork(doc, field));
+      }
+      for (const name of collections) {
+        if ((cleanupDue.get(name) ?? 0) > now) continue;
+        const needsRetry = await batch("expiry",
+          db.collection(name).where("expiresAt", "<=", Timestamp.fromMillis(now)),
+          doc => doc.ref.delete({lastUpdateTime: doc.updateTime}));
+        cleanupDue.set(name, now + (needsRetry ? minute : 5 * minute));
       }
     } finally {
       running = false;

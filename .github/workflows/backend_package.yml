@@ -53,11 +53,13 @@ jobs:
           health="$(curl --silent --show-error --fail --max-time 3 \
             --retry 12 --retry-all-errors --retry-delay 1 --retry-max-time 20 \
             "http://127.0.0.1:$port/healthz")"
-          jq -e '.service == "guardian-nearby-help" and .publicDispatch == false and .inviteOnlyPilot == false' <<< "$health"
-          result="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-            --header 'Content-Type: application/json' --data '{"data":{}}' \
-            "http://127.0.0.1:$port/v1/requestNearbyHelp")"
-          test "$result" = 401
+          jq -e '.service == "guardian-nearby-help" and .circleProtocol == 1 and .publicDispatch == false and .inviteOnlyPilot == false' <<< "$health"
+          for endpoint in requestNearbyHelp circle staffedPlaces; do
+            result="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              --header 'Content-Type: application/json' --data '{"data":{}}' \
+              "http://127.0.0.1:$port/v1/$endpoint")"
+            test "$result" = 401
+          done
       - name: Publish the verified image
         if: github.ref_type == 'tag'
         env:

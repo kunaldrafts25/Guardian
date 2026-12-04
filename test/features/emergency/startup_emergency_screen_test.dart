@@ -43,6 +43,9 @@ void main() {
     await tester.tap(find.text('United States (911)'));
     await tester.pumpAndSettle();
     expect(dialed, '911');
+    await tester.tap(find.text('Call 112 (India)'));
+    await tester.pumpAndSettle();
+    expect(dialed, '112');
   });
 
   testWidgets('Retry keeps the emergency dialer available during recovery',
@@ -84,6 +87,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(dialed, '102');
     expect(find.text('Dial 102 using your phone.'), findsOneWidget);
+    expect(find.text('Copy number'), findsOneWidget);
   });
 
   testWidgets('The emergency chooser remains open when startup finishes',
@@ -108,6 +112,13 @@ void main() {
     expect(find.text('Guardian ready'), findsNothing);
     final field = find.byType(TextFormField);
     await tester.ensureVisible(field);
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      expect(find.bySemanticsLabel('Other local number'), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
     await tester.enterText(field, '17;2');
     await tester.tap(find.text('Open dialer'));
     await tester.pumpAndSettle();
