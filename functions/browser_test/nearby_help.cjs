@@ -109,9 +109,10 @@ async function enterText(page, name, value, field = page.getByRole("textbox", {n
       // An input that already has DOM focus will not emit another focus event.
       // Tab away before retrying so Flutter can reconnect its input channel.
       if (attempt > 0) await page.keyboard.press("Tab");
-      await field.click();
       const nodeId = await field.evaluate(input => input.closest("flt-semantics")?.id);
       assert.ok(nodeId, `No Flutter semantics node for the ${name} text editor`);
+      // Focusing the editor can replace its accessible name with the hint text.
+      await field.click();
       const deadline = Date.now() + 5000;
       do {
         const {result, exceptionDetails} = await session.send("Runtime.evaluate", {
