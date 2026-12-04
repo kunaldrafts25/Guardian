@@ -2,7 +2,7 @@
   <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="104" height="104" alt="Guardian app icon">
 </p>
 
-<h1 align="center">Guardian</h1>
+<h1 align="center">Guardian 3</h1>
 
 <p align="center"><strong>Personal safety tools for reaching trusted contacts and finding staffed help where available.</strong></p>
 
@@ -37,7 +37,7 @@ Guardian brings together manual SOS, trusted-contact texts, Guardian Circle, Saf
 | Distribution | What is available |
 | --- | --- |
 | 🌐 **Public website** | The [Guardian download site](https://kunaldrafts25.github.io/guardian-downloads/) has the Android release status, installation guidance, privacy policy, and support. |
-| 📦 **GitHub developer preview** | The [versioned preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) contains source downloads, a static website ZIP, the verified backend image archive, checksums, and release notes. |
+| 📦 **GitHub releases** | Each Android release lists its version, installation notes, signed APK and matching checksum. [Latest published release](https://github.com/kunaldrafts25/Guardian/releases/latest) |
 | 🤖 **Android** | The official download page lists the current signed APK, checksum, and installation instructions. [Guardian Android downloads](https://kunaldrafts25.github.io/guardian-downloads/releases.html#download) |
 | 🍎 **iOS** | Flutter client source and platform integration are in the repo. Public TestFlight and App Store builds are pending. |
 | 🖥️ **Web app** | The Flutter client can run locally against Firebase emulators. The public website is a separate static site. |
@@ -50,7 +50,8 @@ Guardian brings together manual SOS, trusted-contact texts, Guardian Circle, Saf
 | **SOS and practice** | Start SOS from the Emergency screen, cancel it during setup, or use practice to learn the controls without sending an alert. Open the emergency dialer directly in the app. |
 | **Guardian Circle** | Invite a trusted person by verified email. When they consent, send a private SOS or Stay with me request and see when they reply. Saved phone contacts can receive a text you send from your messaging app. |
 | **Nearby Help** | During an approved staffed pilot, request help explicitly. Responders receive an approximate area. A staffed desk can confirm a public entrance and a time window. |
-| **Walking directions** | Search for a destination or choose a saved Safe Zone, open walking navigation in Google Maps, and set an arrival check-in. Map warnings reflect the directions provider and available data. |
+| **Safety Map** | Explore the street map without entering an address. You can center it on your location, view verified staffed entrances where a pilot operates, and open walking directions for an entrance. |
+| **Quiet and offline help** | Choose a text-only request for a trusted contact. If you cannot speak or have no data, open the English or Hindi help card from emergency tools and show it to someone nearby. |
 | **Safety Trips** | Set an arrival deadline and choose a trusted contact. The server can notify that contact after a missed check-in once the timer is synced. |
 | **Safe Zones** | Save places such as home or work. Monitoring uses available location fixes and waits when GPS uncertainty overlaps a zone boundary. |
 | **Android SOS gesture** | Check Emergency SOS in Android Settings. Availability and the side-button gesture vary by phone. |
@@ -63,7 +64,7 @@ Guardian brings together manual SOS, trusted-contact texts, Guardian Circle, Saf
 
 ## Privacy and delivery
 
-- **Location.** Nearby invitations show a coarse area. A staffed desk receives your chosen functional needs. Review any recorded location included in a text draft before you send it.
+- **Location.** When you share a recent location with an SOS, the accepted Circle contact you selected can open it while the request is active. Nearby volunteers receive only a coarse area. A staffed desk receives your chosen functional needs. Review any location in a text draft before sending it.
 - **Trusted contacts.** The direct-download Android build opens a text draft for the user to send. A supported automatic-SMS build can report phone-side submission, while carrier delivery may remain unknown.
 - **Push.** Firebase Cloud Messaging submission confirms acceptance by the service. Handset receipt depends on network access, device settings, and the operating system.
 - **Safe Zones and routes.** Saved zones are places you choose. Route guidance is subject to map coverage and current conditions.
@@ -78,18 +79,18 @@ flowchart LR
     App["Flutter app"]
     Native["Android and iOS device integrations"]
     Auth["Firebase Authentication"]
-    API["Nearby Help service"]
+    API["Guardian HTTPS service"]
     Store[("Cloud Firestore")]
     Push["Firebase Cloud Messaging"]
-    Volunteers["Opted-in volunteers"]
-    Maps["Google Maps"]
+    Recipients["Chosen Circle contacts or eligible pilot responders"]
+    Maps["OpenStreetMap tiles and external directions"]
 
     App --> Native
     App --> Auth
     App -->|Authenticated requests| API
     API --> Store
     API --> Push
-    Push --> Volunteers
+    Push --> Recipients
     App --> Maps
 ~~~
 
@@ -158,13 +159,7 @@ The Android direct-download configuration sets `GUARDIAN_DIRECT_DOWNLOAD=true` a
 
 The container runs the standalone Nearby Help entry point as an unprivileged user. Public dispatch defaults to disabled. The service expects separate Firebase project credentials for live operation and an HTTPS reverse proxy for external access. The packaged port is `8085`.
 
-Download the Linux `amd64` image archive from the [developer preview](https://github.com/kunaldrafts25/Guardian/releases/tag/v2.0.0-preview.2) and load it into Docker. The matching registry tag is `ghcr.io/kunaldrafts25/guardian-backend:2.0.0-preview.2`.
-
-~~~sh
-docker load --input guardian-backend-2.0.0-preview.2-linux-amd64.tar.gz
-~~~
-
-You can also build and start the image locally from the checked-out source.
+For a published backend version, use the matching image tag shown in GitHub Packages. To run the backend from this checkout, build and start the image locally. [Guardian backend packages](https://github.com/kunaldrafts25/Guardian/packages)
 
 ~~~sh
 docker build --file functions/Dockerfile --tag guardian-backend:local .

@@ -1,161 +1,81 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f5ef">
-  <meta name="description" content="Guardian is a free Android personal safety app with an emergency dialer, private contact requests, and Safety Trips.">
-  <meta property="og:title" content="Guardian · Personal safety for Android">
-  <meta property="og:description" content="Ask someone you trust to stay with you, start a Safety Trip, or open the emergency dialer.">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Guardian for Android helps you reach a trusted contact, share a check-in time, or ask for help without speaking.">
+  <meta property="og:title" content="Guardian 3.0 · Personal safety for Android">
+  <meta property="og:description" content="Stay in touch with your people on the way home.">
   <meta property="og:image" content="https://kunaldrafts25.github.io/guardian-downloads/guardian-evening.jpg">
   <meta property="og:type" content="website">
   <link rel="canonical" href="https://kunaldrafts25.github.io/guardian-downloads/">
-  <link rel="stylesheet" href="style.css?v=fab37180dd">
+  <link rel="icon" href="guardian-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css?v=guardian3">
   <title>Guardian · Personal safety for Android</title>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header wrap">
     <a class="brand" href="./"><span class="shield" aria-hidden="true"></span>Guardian</a>
-    <nav aria-label="Main">
-      <a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a>
-      <a href="support.html">Support</a><a class="nav-release" href="releases.html">Download for Android <span aria-hidden="true">↗</span></a>
-    </nav>
+    <nav aria-label="Main"><a href="support.html">Support</a><a href="privacy.html">Privacy</a><a class="nav-release" href="releases.html">Android release</a></nav>
   </header>
-
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-image"><img src="guardian-evening.jpg" width="1672" height="941" alt="A woman checks her phone on a lit walkway at dusk" fetchpriority="high"></div>
       <div class="hero-copy">
-        <p class="eyebrow"><i aria-hidden="true"></i> Personal safety for Android</p>
-        <h1 id="hero-title">Help is <em>closer.</em></h1>
-        <p class="intro">Reach someone you trust, show a help card without speaking, or start a Safety Trip for the way home.</p>
-        <div class="actions">
-          <a class="button" href="releases.html#download">Download for Android <span aria-hidden="true">↗</span></a>
-          <a class="text-link" href="#how-it-works">See how an SOS works <span aria-hidden="true">↓</span></a>
-        </div>
-        <p class="availability"><i aria-hidden="true"></i> Free Android download · Version 3.0.0</p>
-      </div>
-      <figure class="hero-image">
-        <img src="guardian-evening.jpg" alt="A woman checking her phone in a well-lit pedestrian walkway at dusk" width="1672" height="941" fetchpriority="high">
-        <div class="phone" aria-hidden="true">
-          <div class="phone-screen">
-            <div class="phone-brand"><span class="shield"></span>Guardian</div>
-            <div class="phone-heading">Hi there</div>
-            <div class="phone-circle">Trusted Circle</div>
-            <div class="phone-emergency"><span>SOS</span><small>Hold for countdown</small></div>
-            <div class="phone-action">Nearby Help <span>›</span></div>
-            <div class="phone-action">Safety check-in <span>›</span></div>
-          </div>
-        </div>
-        <figcaption>Illustration of the Guardian Home screen</figcaption>
-      </figure>
-    </section>
-
-    <div class="emergency-bar wrap">
-      <span class="emergency-icon" aria-hidden="true">✚</span>
-      <p>In an emergency in India, call <a href="tel:112">112</a>. Nearby Help is limited to staffed pilots.</p>
-    </div>
-
-    <section class="section wrap" id="how-it-works" aria-labelledby="flow-title">
-      <div class="section-head">
-        <div><p class="eyebrow">Emergency help</p><h2 id="flow-title">How an SOS works</h2></div>
-        <p>See what happens at each step, from starting the countdown to closing a request.</p>
-      </div>
-      <div class="walkthrough">
-        <div class="steps">
-          <details name="sos-steps" open>
-            <summary><span class="step-number">01</span><strong>Start an SOS</strong><span class="toggle" aria-hidden="true"></span></summary>
-            <p>Hold the SOS button, tap it three times, or select <strong>Start SOS countdown</strong>. You can cancel before it dispatches. Guardian can prepare a message with your recorded location for a saved contact. Review and send the draft in your messaging app.</p>
-          </details>
-          <details name="sos-steps">
-            <summary><span class="step-number">02</span><strong>Choose who to alert</strong><span class="toggle" aria-hidden="true"></span></summary>
-            <p>Send an alert to a contact who has accepted your Guardian Circle invitation, or open a text draft for a saved contact. Circle shows when someone replies.</p>
-          </details>
-          <details name="sos-steps">
-            <summary><span class="step-number">03</span><strong>Ask a staffed desk</strong><span class="toggle" aria-hidden="true"></span></summary>
-            <p>Where the staffed pilot is open, ask a verified desk to confirm a public entrance and a time to arrive. Nearby responders receive only an approximate area.</p>
-          </details>
-          <details name="sos-steps">
-            <summary><span class="step-number">04</span><strong>Mark yourself safe</strong><span class="toggle" aria-hidden="true"></span></summary>
-            <p>Only you can mark yourself safe. A reply leaves your request open. If the request expires, your safety remains unconfirmed.</p>
-          </details>
-        </div>
-        <figure class="coverage">
-          <div class="coverage-map" aria-hidden="true">
-            <span class="coverage-ring ring-outer"></span><span class="coverage-ring ring-inner"></span>
-            <span class="coverage-dot main-dot"></span><span class="coverage-dot helper-one"></span><span class="coverage-dot helper-two"></span>
-            <span class="coverage-label main-label">Approximate area</span>
-            <span class="coverage-label helper-label">Opted-in helper</span>
-          </div>
-          <figcaption>
-            <span><strong>Staffed</strong>Pilot coverage</span>
-            <span><strong>Time-limited</strong>Desk confirmation</span>
-            <span><strong>Approximate</strong>Area shown to responders</span>
-          </figcaption>
-        </figure>
+        <p class="eyebrow">Guardian 3.0 for Android</p>
+        <h1 id="hero-title">Company for<br>the way home.</h1>
+        <p class="intro">Ask someone you trust to stay with you, set a time to check in, or show a help card when speaking is difficult.</p>
+        <div class="actions"><a class="button" href="releases.html#download">Download for Android</a><a class="text-link" href="#how-it-works">See how an SOS works</a></div>
       </div>
     </section>
+    <aside class="emergency-bar wrap" aria-label="Emergency services">
+      <p><strong>In an emergency in India?</strong> Open your phone’s dialer and confirm the call.</p><a href="tel:112">Call 112</a>
+    </aside>
 
     <section class="section wrap" id="features" aria-labelledby="features-title">
-      <div class="section-head">
-        <div><p class="eyebrow">Safety tools</p><h2 id="features-title">Before, during, and after an SOS</h2></div>
-        <p>Set up the tools you want to use before you need them.</p>
-      </div>
+      <p class="eyebrow">Your safety tools</p>
+      <h2 id="features-title">When you need someone.</h2>
       <div class="features">
-        <article><span class="feature-icon" aria-hidden="true">✚</span><h3>Emergency dialer and contacts</h3><p>Keep emergency dialing accessible without signing in. Save people you trust and prepare an SOS text when you need to reach them.</p><a href="support.html#first-setup">First setup <span aria-hidden="true">↗</span></a></article>
-        <article><span class="feature-icon" aria-hidden="true">≋</span><h3>Stay with me</h3><p>Ask a chosen contact for company, set a quiet preference, or show a help card offline in English or Hindi.</p><a href="support.html#circle">Guardian Circle <span aria-hidden="true">↗</span></a></article>
-        <article><span class="feature-icon" aria-hidden="true">↗</span><h3>Walking and arrival check-ins</h3><p>Open walking directions in Google Maps, save personal Safe Zones, and set an arrival check-in when you head out.</p><a href="support.html#check-in">Check-in basics <span aria-hidden="true">↗</span></a></article>
+        <article><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5"/></svg></span><h3>Stay with me</h3><p>Choose a Circle contact and tell them how to reply. You’ll see when they acknowledge your request.</p><a href="support.html#circle">Set up your Circle</a></article>
+        <article><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="14" r="7.5"/><path d="M12 10v4l3 2M9 2h6m-3 0v4m6 2 2-2"/></svg></span><h3>Safety Trips</h3><p>Choose who to alert if you miss a check-in. Sync the timer before you leave, then check in when you arrive.</p><a href="support.html#check-in">Plan a check-in</a></article>
+        <article><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5h18v13H9l-5 3v-3H3zM7 10h10m-10 4h6"/></svg></span><h3>Quiet help card</h3><p>Show a message in English or Hindi to someone nearby. The card works offline and opens before sign-in.</p><a href="support.html#quiet-card">Use the help card</a></article>
       </div>
     </section>
 
-    <section class="section wrap community" aria-labelledby="helpers-title">
-      <img src="guardian-together.jpg" alt="Three people talking near the entrance of a well-lit public cafe at dusk" loading="lazy">
-      <div>
-        <p class="eyebrow">For volunteers</p>
-        <h2 id="helpers-title">Offer help when you can.</h2>
-        <p>Approved adult volunteers can turn on <strong>Available to help</strong> during a staffed partner shift.</p>
-        <ul class="check-list">
-          <li>Accept only if you can help safely.</li>
-          <li>Meet at a staffed public place.</li>
-          <li>Call emergency services when needed and avoid confrontation.</li>
-        </ul>
-        <a class="text-link" href="support.html#volunteering">Read the volunteer guide <span aria-hidden="true">↗</span></a>
+    <section class="section wrap walkthrough" id="how-it-works" aria-labelledby="flow-title">
+      <figure class="app-preview">
+        <img src="guardian-setup.webp" alt="Guardian setup offers Trusted Circle, Safety check-in, and Open emergency tools." width="400" height="711" loading="lazy">
+        <figcaption>Guardian 3.0 · Android setup</figcaption>
+      </figure>
+      <div class="flow">
+        <p class="eyebrow">Manual SOS</p><h2 id="flow-title">How an SOS works</h2>
+        <p class="lede">Choose your contact in advance. When you need help, you can start an SOS yourself.</p>
+        <div class="steps">
+          <details name="sos-steps" open><summary>Start an SOS<span class="toggle" aria-hidden="true"></span></summary><p>Hold SOS, tap it three times, or select <strong>Start SOS countdown</strong>. You can cancel during the countdown.</p></details>
+          <details name="sos-steps"><summary>Choose who to alert<span class="toggle" aria-hidden="true"></span></summary><p>In Circle, select <strong>Use for SOS</strong> for someone who has accepted your Guardian Circle invitation. You can also prepare a text for a saved contact. Review and send that draft in your messaging app.</p></details>
+          <details name="sos-steps"><summary>Ask a staffed desk<span class="toggle" aria-hidden="true"></span></summary><p>In an approved pilot, ask a staffed desk to confirm a public entrance and an arrival window. If nobody confirms, contact your Circle or open the emergency dialer.</p></details>
+          <details name="sos-steps"><summary>Close your request<span class="toggle" aria-hidden="true"></span></summary><p>A contact’s acknowledgement leaves your request open. Mark yourself safe to close it. If a request expires, your safety remains unconfirmed.</p></details>
+        </div>
       </div>
     </section>
 
-    <section class="section wrap" id="privacy" aria-labelledby="privacy-title">
-      <div class="privacy-panel">
-        <div><p class="eyebrow">Location privacy</p><h2 id="privacy-title">Choose who receives your request.</h2><a class="text-link" href="privacy.html">Read the privacy policy <span aria-hidden="true">↗</span></a></div>
-        <dl>
-          <div><dt>Eligible volunteers</dt><dd>They can see an approximate area during the request.</dd></div>
-          <div><dt>Staffed desks</dt><dd>They receive the options you choose to share, such as step-free access.</dd></div>
-          <div><dt>Guardian Circle</dt><dd>Your chosen contact can see a private Circle request in the app.</dd></div>
-        </dl>
-      </div>
+    <section class="section wrap community" aria-labelledby="pilot-title">
+      <div><p class="eyebrow">Nearby Help · Staffed pilots</p><h2 id="pilot-title">A public place to meet.</h2><p>Inside an approved pilot, a staffed desk can confirm where to meet and how long someone will be there. Check for a reply before heading to the entrance.</p><p>Outside a staffed shift, you can still use your private Circle and the emergency dialer.</p><a class="text-link" href="support.html#pilot">Check how pilot access works</a></div>
+      <img src="guardian-together.jpg" alt="Three people speaking outside a lit café entrance" loading="lazy" width="1536" height="1024">
     </section>
 
-    <section class="section wrap faq" id="questions" aria-labelledby="faq-title">
-      <div><p class="eyebrow">Frequently asked questions</p><h2 id="faq-title">Before you get started</h2><p>Need help with permissions, checking in, or installing a build?</p><a class="text-link" href="support.html">Open the support guide <span aria-hidden="true">↗</span></a></div>
+    <section class="section wrap faq" id="questions" aria-labelledby="questions-title">
+      <div><p class="eyebrow">Privacy and access</p><h2 id="questions-title">Before you head out.</h2><a class="text-link" href="privacy.html">Read the privacy policy</a></div>
       <div class="faq-list">
-        <details><summary>Can I download Guardian now?<span class="toggle" aria-hidden="true"></span></summary><p>Get the signed APK from the <a href="releases.html#download">Android releases page</a>. Check the app for staffed-pilot availability.</p></details>
-        <details><summary>Do I need a Google Play account?<span class="toggle" aria-hidden="true"></span></summary><p>Guardian is available as a direct Android download via GitHub Releases. Check the <a href="releases.html#compatibility">compatibility and installation guide</a> before installing.</p></details>
-        <details><summary>Is Guardian free?<span class="toggle" aria-hidden="true"></span></summary><p>The Android app is free to download. Your mobile provider’s usual call, text, or data charges may still apply.</p></details>
-        <details><summary>What happens if there’s no internet?<span class="toggle" aria-hidden="true"></span></summary><p>The emergency dialer and help card remain accessible. Calls and texts still depend on your phone and network. A synced Safety Trip timer can run while your phone is offline.</p></details>
-        <details><summary>What if nobody accepts my request?<span class="toggle" aria-hidden="true"></span></summary><p>Guardian shows how many volunteers have accepted and are still available. The emergency dialer and trusted-contact text drafts remain available even if nobody accepts.</p></details>
-        <details><summary>Will an SOS automatically call or text someone?<span class="toggle" aria-hidden="true"></span></summary><p>The first Android download prepares text drafts for you to review and send. When you open the emergency dialer, confirm the call in your phone app. A queued or prepared message does not confirm delivery.</p></details>
-        <details><summary>Does Guardian offer automatic triggers?<span class="toggle" aria-hidden="true"></span></summary><p>Guardian 3.0 uses manual SOS. Android Emergency SOS gestures vary by phone. Check Emergency SOS in Android Settings.</p></details>
-        <details><summary>How do I delete my account?<span class="toggle" aria-hidden="true"></span></summary><p>Use account deletion in Guardian settings, or follow the <a href="privacy.html#delete-account">email option</a> if you can’t sign in or have removed the app.</p></details>
+        <details><summary>Who can see my location?<span class="toggle" aria-hidden="true"></span></summary><p>If you opt in, your selected Circle SOS contact can see one recent location while the request is open. A guest link carries no location. Eligible nearby responders receive an approximate area.</p></details>
+        <details><summary>What happens if there’s no internet?<span class="toggle" aria-hidden="true"></span></summary><p>The emergency dialer and bilingual help card still open. Calls and texts still depend on your phone and mobile network. A Safety Trip timer already synced with the server can alert your chosen contact after a missed check-in.</p></details>
+        <details><summary>Is the Android app free?<span class="toggle" aria-hidden="true"></span></summary><p>Guardian is free to download from GitHub Releases. Your provider’s usual call, text, and data charges may apply. See the <a href="releases.html#compatibility">Android requirements</a>.</p></details>
+        <details><summary>How do I delete my account?<span class="toggle" aria-hidden="true"></span></summary><p>Use account deletion in Guardian Settings. If you have removed the app or cannot sign in, follow the <a href="privacy.html#delete-account">email deletion instructions</a>.</p></details>
       </div>
-    </section>
-
-    <section class="closing wrap" aria-labelledby="release-title">
-      <div><p class="eyebrow">Android direct download</p><h2 id="release-title">Install Guardian on your phone.</h2><p>Get the signed APK and check how to install, verify, or update it.</p></div>
-      <a class="button" href="releases.html#download">View Android release <span aria-hidden="true">↗</span></a>
     </section>
   </main>
-  <footer class="site-footer wrap">
-    <a class="brand" href="./"><span class="shield" aria-hidden="true"></span>Guardian</a>
-    <nav aria-label="Footer"><a href="privacy.html">Privacy</a><a href="privacy.html#delete-account">Account deletion</a><a href="support.html">Support</a><a href="releases.html">Releases</a></nav>
-  </footer>
+  <footer class="site-footer wrap"><a class="brand" href="./"><span class="shield" aria-hidden="true"></span>Guardian</a><nav aria-label="Footer"><a href="support.html">Support</a><a href="privacy.html">Privacy</a><a href="privacy.html#delete-account">Account deletion</a><a href="releases.html">Releases</a></nav></footer>
 </body>
 </html>
