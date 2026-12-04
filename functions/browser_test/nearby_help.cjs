@@ -102,54 +102,52 @@ async function signIn(page, origin, email, {fromNearbyHelp = false} = {}) {
 }
 
 async function enterText(page, name, value, field = page.getByRole("textbox", {name, exact: true})) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const semanticsId = await field.evaluate(input => input.closest("flt-semantics")?.id);
-    assert.ok(semanticsId, `No Flutter semantics node for the ${name} text editor`);
-    await field.click();
-    await waitForTextEditing(page, semanticsId, name);
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.insertText(value);
-    try {
-      await page.waitForFunction(expected => {
-        let active = document.activeElement;
-        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-        return active?.value === expected;
-      }, value, {timeout: 1000});
-      return;
-    } catch (error) {
-      if (error.name !== "TimeoutError") throw error;
-      if (name !== "Password" && (await field.ariaSnapshot()).includes(value)) return;
-    }
-  }
-  assert.fail(`The browser did not enter text in the ${name} field`);
-}
-
-async function waitForTextEditing(page, semanticsId, name) {
-  // Flutter's semantics input can have DOM focus before the engine connects
-  // its input listener. Wait for that connection before typing into the field.
+  let state;
   const session = await page.context().newCDPSession(page);
-  const objectGroup = "guardian-text-input";
   try {
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      const {result} = await session.send("Runtime.evaluate", {
-        expression: `(() => {
-          let input = document.activeElement;
-          while (input?.shadowRoot?.activeElement) input = input.shadowRoot.activeElement;
-          const semantics = input?.closest('flt-semantics');
-          return semantics?.id === ${JSON.stringify(semanticsId)} ? input : null;
-        })()`,
-        objectGroup,
-      });
-      if (result.objectId) {
-        const {listeners} = await session.send("DOMDebugger.getEventListeners", {objectId: result.objectId});
-        await session.send("Runtime.releaseObjectGroup", {objectGroup});
-        if (listeners.some(listener => listener.type === "input")) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      // An input that already has DOM focus will not emit another focus event.
+      // Tab away before retrying so Flutter can reconnect its input channel.
+      if (attempt > 0) await page.keyboard.press("Tab");
+      await field.click();
+      const nodeId = await field.evaluate(input => input.closest("flt-semantics")?.id);
+      assert.ok(nodeId, `No Flutter semantics node for the ${name} text editor`);
+      const deadline = Date.now() + 5000;
+      do {
+        const {result, exceptionDetails} = await session.send("Runtime.evaluate", {
+          expression: `(() => {
+            let input = document.activeElement;
+            while (input?.shadowRoot?.activeElement) input = input.shadowRoot.activeElement;
+            const editable = input?.matches('input, textarea');
+            const owner = input?.closest('flt-semantics')?.id;
+            const overlay = Boolean(input?.closest('flt-text-editing-host'));
+            const connected = editable && Boolean(getEventListeners(input).input?.length);
+            return {tag: input?.localName, owner, overlay, connected};
+          })()`,
+          includeCommandLineAPI: true, returnByValue: true,
+        });
+        assert.ok(!exceptionDetails, "Unable to inspect the active Flutter editor");
+        state = result.value;
+        if (state.connected && (state.owner === nodeId || state.overlay)) break;
+        await delay(60);
+      } while (Date.now() < deadline);
+      if (!state.connected || (state.owner !== nodeId && !state.overlay)) continue;
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.insertText(value);
+      try {
+        await page.waitForFunction(expected => {
+          let active = document.activeElement;
+          while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+          return active?.value === expected;
+        }, value, {timeout: 1500});
+        return;
+      } catch (error) {
+        if (error.name !== "TimeoutError") throw error;
+        if (name !== "Password" && (await field.ariaSnapshot()).includes(value)) return;
       }
-      await delay(40);
     }
-    assert.fail(`Flutter did not connect the ${name} text editor`);
+    assert.fail(`Unable to enter ${name} after three focus attempts: ${JSON.stringify(state)}`);
   } finally {
     await session.detach();
   }
