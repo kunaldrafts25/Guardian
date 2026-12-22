@@ -95,6 +95,8 @@ void main() {
             : secondResult.future;
       });
       final service = SosService.instance;
+      final observed = <SosAlertStatus>[];
+      service.addAlertListener((alert) => observed.add(alert.status));
       addTearDown(() {
         service.dispose();
         messenger.setMockMethodCallHandler(location, null);
@@ -121,7 +123,13 @@ void main() {
         fail('A guest has no Nearby Help request to close.');
       });
       expect(service.hasActiveAlert, isFalse);
-      expect(service.activeAlert?.status, markedSafe ? SosAlertStatus.resolved : SosAlertStatus.cancelled);
+      final expectedTerminal = markedSafe
+          ? SosAlertStatus.resolved
+          : SosAlertStatus.cancelled;
+      // A guest with no dispatch may clear activeAlert synchronously after
+      // publishing the terminal transition. Assert the observed event rather
+      // than expecting a stale emergency object to remain on the device.
+      expect(observed.last, expectedTerminal);
       if (cancelAfterSms) {
         expect(calls, hasLength(2));
         firstResult.complete(true);
@@ -141,6 +149,17 @@ void main() {
       }
       expect(await trigger, isNull);
       expect(service.activeAlert, isNull);
+      expect(service.hasActiveAlert, isFalse);
+      expect(observed.first, SosAlertStatus.sending);
+      expect(observed.last, expectedTerminal);
+      expect(observed.where((status) =>
+          status == SosAlertStatus.cancelled || status == SosAlertStatus.resolved),
+          [expectedTerminal]);
+      // Completing the initial fix or delayed contact sends after cancellation
+      // must not resurrect the device emergency or submit a new contact text.
+      expect(observed, isNot(contains(SosAlertStatus.active)));
+      if (!markedSafe) expect(confirmation.isCompleted, isFalse);
+      if (!cancelAfterSms) expect(calls, isEmpty);
     });
   }
 
