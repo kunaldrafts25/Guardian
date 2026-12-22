@@ -131,8 +131,13 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
     });
   }
 
-  void _cancelEmergency() {
-    ref.read(emergencyProvider.notifier).cancelEmergency();
+  Future<void> _cancelEmergency({required bool markedSafe}) async {
+    await ref.read(emergencyProvider.notifier).cancelEmergency(markedSafe: markedSafe);
+    if (!mounted || ref.read(emergencyProvider).state != SosState.idle) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+      content: Text('SOS stopped on this device. Check Circle or earlier Nearby '
+          'Help requests for closure confirmation.'),
+    ));
   }
 
   Future<void> _openEmergencyDialer(String number) => dialLocalEmergencyNumber(
@@ -421,7 +426,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
 
                 const SizedBox(height: 16),
                 OutlinedButton(
-                  onPressed: stopping ? null : _cancelEmergency,
+                  onPressed: stopping ? null : () => _cancelEmergency(markedSafe: !sending),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white, width: 2),

@@ -342,7 +342,8 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
     if (!mounted || confirmed != true || SosService.instance.hasActiveAlert) {
       return;
     }
-    await _run(() => CircleService.closeSos(widget.owner, entry.id));
+    await _run(() => CircleService.closeSos(widget.owner, entry.id,
+        startedAt: entry.recordedAt, action: 'safe'));
   }
 
   Future<void> _chooseSosContact(Map<String, dynamic> contact) async {

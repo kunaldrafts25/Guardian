@@ -66,6 +66,8 @@ void main() {
       {'id': id(1), 'state': 'expired', 'kind': 'sos'},
       {'id': id(2), 'state': 'safe', 'kind': 'sos'},
       {'id': id(1), 'state': 'safe', 'kind': 'stay'},
+      {'id': id(1), 'state': 'safe', 'kind': 'sos', 'terminal': false},
+      {'id': id(1), 'state': 'safe', 'kind': 'sos', 'closureRecorded': false},
     ]) {
       await SosRecoveryJournal.confirmClosure(owner, id(1), receipt);
       expect((await SosRecoveryJournal.restore(owner)).length, 1);
@@ -98,6 +100,21 @@ void main() {
     });
     await expectLater(SosRecoveryJournal.restore(owner), throwsFormatException);
     await expectLater(SosRecoveryJournal.reserve(owner, id(2)), throwsFormatException);
+  });
+
+  test('legacy fallback does not upgrade cancellation to safe or invent timestamps', () {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final previous = SosRecoveryFallback.decode('$now/${id(1)}', now - 1000)!;
+    expect(previous.action, 'safe');
+    expect(previous.startedAt, isNull);
+    final sent = SosRecoveryFallback(id: id(2), issuedAt: now,
+        action: 'cancel', startedAt: now - 100);
+    final decoded = SosRecoveryFallback.decode(sent.encode(), now - 1000)!;
+    expect(decoded.id, id(2)); expect(decoded.action, 'cancel');
+    expect(decoded.startedAt, now - 100);
+    expect(SosRecoveryFallback.decode('$now/cancel/0/${id(2)}', now - 1000)?.startedAt, isNull);
+    expect(SosRecoveryFallback.decode('$now/fake/0/${id(2)}', now - 1000), isNull);
+    expect(SosRecoveryFallback.decode(sent.encode(), now + 1), isNull);
   });
 
   test('bounded storage does not evict another unresolved active reminder', () async {

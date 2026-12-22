@@ -177,6 +177,12 @@ class SosRecoveryJournal {
         return entry;
       });
 
+  static bool isClosureReceipt(String id, Map<String, dynamic> receipt) =>
+      validId(id) && receipt['id'] == id && receipt['kind'] == 'sos' &&
+      const ['safe', 'cancelled'].contains(receipt['state']) &&
+      (!receipt.containsKey('terminal') || receipt['terminal'] == true) &&
+      (!receipt.containsKey('closureRecorded') || receipt['closureRecorded'] == true);
+
   /// Explicit authoritative closed response required, never a timeout,
   /// missing-record error, local expiration, or unconfirmed transport.
   static Future<void> confirmClosure(
@@ -185,10 +191,7 @@ class SosRecoveryJournal {
     Map<String, dynamic> receipt,
   ) =>
       _exclusive(owner, () async {
-        if (!validId(id) ||
-            receipt['id'] != id ||
-            receipt['kind'] != 'sos' ||
-            !const ['safe', 'cancelled'].contains(receipt['state'])) {
+        if (!isClosureReceipt(id, receipt)) {
           return;
         }
         final entries = await _read(owner);
@@ -204,4 +207,39 @@ class SosRecoveryJournal {
         }
         return List<SosRecoveryEntry>.unmodifiable(entries.values);
       });
+}
+
+/// Compatibility record for a failed secure-store write. Old APKs persisted
+/// only issuedAt/id, which can only prove their explicit legacy safe intent,
+/// not the original create timestamp. Never infer a timestamp for a tombstone.
+class SosRecoveryFallback {
+  const SosRecoveryFallback({
+    required this.id, required this.issuedAt, required this.action,
+    this.startedAt,
+  });
+
+  final String id;
+  final int issuedAt;
+  final String action;
+  final int? startedAt;
+
+  String encode() => '$issuedAt/$action/${startedAt ?? 0}/$id';
+
+  static SosRecoveryFallback? decode(String value, int cutoff) {
+    final fields = value.split('/');
+    if (fields.length != 2 && fields.length != 4) return null;
+    final issuedAt = int.tryParse(fields[0]);
+    final id = fields.last;
+    if (issuedAt == null || issuedAt <= cutoff ||
+        !SosRecoveryJournal.validId(id)) return null;
+    if (fields.length == 2) {
+      return SosRecoveryFallback(id: id, issuedAt: issuedAt, action: 'safe');
+    }
+    final action = fields[1];
+    final startedAt = int.tryParse(fields[2]);
+    if (!const ['safe', 'cancel'].contains(action) || startedAt == null ||
+        startedAt < 0 || startedAt > issuedAt + 10000) return null;
+    return SosRecoveryFallback(id: id, issuedAt: issuedAt, action: action,
+        startedAt: startedAt == 0 ? null : startedAt);
+  }
 }

@@ -329,7 +329,7 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
   }
 
   /// Cancel the emergency (mark as safe)
-  Future<void> cancelEmergency() async {
+  Future<void> cancelEmergency({bool? markedSafe}) async {
     if (!state.isActive && state.state != SosState.triggering) return;
     final session = _accountSession;
     if (!_isCurrentAccount(session)) return;
@@ -338,6 +338,7 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
       state = const EmergencyState();
       return;
     }
+    final userMarkedSafe = markedSafe ?? state.isActive;
     state = state.copyWith(state: SosState.resolving);
 
     try {
@@ -345,6 +346,7 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
 
       await _sosService.markAsSafe(
         closeNearby: _ref.read(nearbyHelpClosuresProvider).enqueue,
+        markedSafe: userMarkedSafe,
       );
 
       if (_isCurrentAccount(session)) state = const EmergencyState();
@@ -360,7 +362,7 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
 
   /// Resolve the emergency (marked as safe)
   Future<void> resolveEmergency() async {
-    await cancelEmergency();
+    await cancelEmergency(markedSafe: true);
   }
 
   /// Call emergency services

@@ -841,11 +841,10 @@ class SosService {
   Future<void> markAsSafe({
     required Future<void> Function(String owner, String id) closeNearby,
     String? userName,
+    bool markedSafe = true,
   }) async {
     final alert = _activeAlert;
     if (alert == null || !hasActiveAlert) return;
-
-    Logger.info('✅ User marked as safe');
 
     final pending = _pendingContactSends;
     final circleDispatch = _circleSosDispatch;
@@ -856,13 +855,16 @@ class SosService {
         pending == null &&
         !attemptedNearby &&
         alert.circleSos == null;
+    final userMarkedSafe = markedSafe && !stoppedBeforeDispatch;
+    final circleClosureAction = userMarkedSafe ? 'safe' : 'cancel';
+    Logger.info(userMarkedSafe ? 'User marked as safe' : 'User cancelled SOS');
     _nearbyRetryTimer?.cancel();
     _circleExpiryTimer?.cancel();
     _circleExpiryTimer = null;
     final stopped = alert.copyWith(
-      status: stoppedBeforeDispatch
-          ? SosAlertStatus.cancelled
-          : SosAlertStatus.resolved,
+      status: userMarkedSafe
+          ? SosAlertStatus.resolved
+          : SosAlertStatus.cancelled,
       resolvedAt: DateTime.now(),
     );
     _activeAlert = stopped;
@@ -873,9 +875,14 @@ class SosService {
       // Remember explicit user closure before waiting for in-flight create.
       // The server may have accepted it even if its response was lost.
       await CircleService.recordSosClosure(owner, alert.id,
-          startedAt: alert.startedAt.millisecondsSinceEpoch);
+          startedAt: alert.startedAt.millisecondsSinceEpoch,
+          action: circleClosureAction);
       unawaited(circleDispatch.then((attempted) async {
-        if (attempted) await CircleService.closeSos(owner, alert.id);
+        if (attempted) {
+          await CircleService.closeSos(owner, alert.id,
+              startedAt: alert.startedAt.millisecondsSinceEpoch,
+              action: circleClosureAction);
+        }
       }));
     }
     if (attemptedNearby && owner != null) {
@@ -896,10 +903,11 @@ class SosService {
             userId: owner));
       } else {
         unawaited(
-            updateAlertStatusInFirebase(alert.id, SosAlertStatus.resolved));
+            updateAlertStatusInFirebase(alert.id, stopped.status));
       }
     }
 
+    if (!userMarkedSafe) return;
     unawaited(Future.wait([
       for (final status in results.where((status) => status.smsSent))
         _sendSafetyConfirmation(
@@ -1027,7 +1035,7 @@ class SosService {
       await _alertsCollection.doc(alertId).update({
         'status': status.name,
         'updatedAt': FieldValue.serverTimestamp(),
-        if (status == SosAlertStatus.resolved)
+        if (status == SosAlertStatus.resolved || status == SosAlertStatus.cancelled)
           'resolvedAt': FieldValue.serverTimestamp(),
       });
       Logger.info('☁️ Alert status updated in Firebase: $status');
