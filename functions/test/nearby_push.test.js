@@ -5,7 +5,7 @@ const {initializeApp} = require("firebase-admin/app");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {deliverNearbyPush} = require("../nearby_push");
 
-if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error("Local Firestore emulator required");
+if (!/^127\.0\.0\.1:\d{1,5}$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? "") && !/^localhost:\d{1,5}$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? "")) throw new Error("Loopback Firestore emulator required");
 const db = getFirestore(initializeApp({projectId: "demo-guardian"}), "community");
 const location = [60.22, 24.91];
 const fail = code => ({success: false, error: {code: `messaging/${code}`}});
@@ -137,4 +137,20 @@ test("A retry can resume after an abandoned send claim expires", async () => {
     return {responses: [success]};
   });
   assert.equal((await ref.get()).get("push.complete"), true);
+});
+
+test("An expired persisted in-flight marker is uncertain and never sent twice", async () => {
+  const {run, ref, accounts, advance, expiresAt} = await setup(["ambiguous", "new"]);
+  await ref.update({push: {complete:false,nextAttemptAt:0,claimId:"abandoned",
+    claimUntil:expiresAt.toMillis()-15*60_000+75_000,attempts:1,inFlight:[accounts[0]]}});
+  advance(75_001);
+  await run(async message => {
+    assert.deepEqual(message.tokens,["new"]);
+    return {responses:[success]};
+  });
+  const push=(await ref.get()).get("push");
+  assert.deepEqual(push.uncertain,[accounts[0]]);
+  assert.deepEqual(push.accepted,[accounts[1]]);
+  assert.equal(push.complete,true);
+  await run(async () => assert.fail("Unknown previous provider result must not resend"));
 });
