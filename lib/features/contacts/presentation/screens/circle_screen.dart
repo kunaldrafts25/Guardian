@@ -11,6 +11,8 @@ import 'package:guardian/app/routes.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/safe_route_provider.dart';
 import 'package:guardian/core/services/circle_service.dart';
+import 'package:guardian/core/services/sos_recovery_journal.dart';
+import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/services/guardian_backend.dart';
 import 'package:guardian/core/services/nearby_help_service.dart';
 import 'package:guardian/core/services/trip_detour.dart';
@@ -82,6 +84,8 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
   String? _guest;
   String? _notice;
   String? _sosContact;
+  List<SosRecoveryEntry> _recoveries = const [];
+  bool _recoveryUnavailable = false;
   bool _busy = false;
   bool _loaded = false;
   int _minutes = 15;
@@ -98,12 +102,16 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onHide: _stopMonitoring);
+    _lifecycle = AppLifecycleListener(
+      onHide: _stopMonitoring,
+      onResume: () { if (mounted) unawaited(_run()); },
+    );
     _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted &&
           ModalRoute.of(context)?.isCurrent == true &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
-          (_items('received').isNotEmpty ||
+          (_recoveries.any((entry) => entry.closeRequested) ||
+              _items('received').isNotEmpty ||
               _items('sent').any((item) =>
                   const ['open', 'scheduled'].contains(item['state'])))) {
         unawaited(_run());
@@ -251,9 +259,36 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
     try {
       await change?.call();
       if (!mounted) return;
+      try {
+        final recovered = await SosRecoveryJournal.restore(widget.owner);
+        if (mounted) {
+          setState(() {
+            _recoveries = recovered;
+            _recoveryUnavailable = false;
+          });
+        }
+      } catch (_) {
+        if (mounted) setState(() => _recoveryUnavailable = true);
+      }
       final sosContact = await CircleService.sosContact(widget.owner);
       unawaited(CircleService.retrySosClosures(widget.owner));
       final data = await _call('list');
+      // An authoritative sent-list receipt can confirm a closure whose direct
+      // response was lost. An absent or expired record does not confirm safety.
+      try {
+        for (final row in (data['sent'] as List? ?? const [])) {
+          if (row is Map && row['id'] is String &&
+              row['kind'] == 'sos' &&
+              const ['safe', 'cancelled'].contains(row['state'])) {
+            await SosRecoveryJournal.confirmClosure(widget.owner,
+                row['id'] as String, Map<String, dynamic>.from(row));
+          }
+        }
+        final recovered = await SosRecoveryJournal.restore(widget.owner);
+        if (mounted) setState(() => _recoveries = recovered);
+      } catch (_) {
+        if (mounted) setState(() => _recoveryUnavailable = true);
+      }
       if (mounted) {
         setState(() {
           _data = data;
@@ -284,6 +319,30 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _closeRecoveredSos(SosRecoveryEntry entry) async {
+    if (SosService.instance.hasActiveAlert) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Close a previous SOS?'),
+        content: const Text(
+          'Only continue if you are safe. Guardian may still need to confirm '
+          'closure with the server. This does not send a new SOS.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+              child: const Text('Not now')),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+              child: const Text('I am safe — request closure')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || SosService.instance.hasActiveAlert) {
+      return;
+    }
+    await _run(() => CircleService.closeSos(widget.owner, entry.id));
   }
 
   Future<void> _chooseSosContact(Map<String, dynamic> contact) async {
@@ -465,6 +524,34 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
       children: [
         if (_busy) const LinearProgressIndicator(),
         if (_notice != null) Semantics(liveRegion: true, child: Text(_notice!)),
+        if (_recoveryUnavailable)
+          const Text('Previous SOS recovery could not be checked on this device. '
+              'Review your sent requests before assuming they are closed.'),
+        if (_recoveries.isNotEmpty && !SosService.instance.hasActiveAlert)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Previous SOS may be unconfirmed',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  const Text('A previous request may still be open. A local '
+                      'reminder is not proof that anyone received your alert.'),
+                  for (final entry in _recoveries) ...[
+                    Text(entry.closeRequested
+                        ? 'Closure requested · not yet confirmed'
+                        : 'SOS started at ${_time(entry.recordedAt)} · check status'),
+                    if (!entry.closeRequested)
+                      TextButton(
+                        onPressed: _busy ? null : () => _closeRecoveredSos(entry),
+                        child: const Text('I am safe — request closure'),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
         Wrap(
           spacing: 8,
           children: [

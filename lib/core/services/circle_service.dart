@@ -2,6 +2,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:guardian/core/services/fcm_service.dart';
 import 'package:guardian/core/services/guardian_backend.dart';
+import 'package:guardian/core/services/sos_recovery_journal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class CircleService {
@@ -26,24 +27,56 @@ class CircleService {
   static String _closuresKey(String owner) =>
       'guardian.circle.sosClosures.$owner';
 
-  static Future<void> closeSos(String owner, String id) async {
+  static final _retryingOwners = <String>{};
+
+  /// Persist the user's explicit closure intent before waiting for an earlier
+  /// create response. Storage failure must not prevent the actual closure.
+  static Future<void> recordSosClosure(String owner, String id, {int? startedAt}) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = _closuresKey(owner);
-      final issuedAt = DateTime.now().millisecondsSinceEpoch;
-      await prefs.setStringList(key, [
-        ...?prefs.getStringList(key),
-        '$issuedAt/$id',
-      ]);
+      await SosRecoveryJournal.requestClose(owner, id, startedAt: startedAt)
+          .timeout(const Duration(seconds: 1));
     } catch (_) {
-      // Still try the server when the device cannot save the retry.
+      // The existing closure queue remains a legacy fallback.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final key = _closuresKey(owner);
+        final pending = prefs.getStringList(key) ?? const <String>[];
+        final issuedAt = DateTime.now().millisecondsSinceEpoch;
+        if (SosRecoveryJournal.validId(id) && pending.length < 32 &&
+            !pending.any((entry) => entry.endsWith('/$id'))) {
+          await prefs.setStringList(key, [...pending, '$issuedAt/$id']);
+        }
+      } catch (_) {
+        // Still allow the user's direct server closure attempt.
+      }
     }
+  }
+
+  static Future<void> closeSos(String owner, String id) async {
+    await recordSosClosure(owner, id);
     await _closeSos(owner, id);
   }
 
-  static Future<void> _closeSos(String owner, String id) async {
+  static Future<void> _closeSos(String owner, String id, {String? intendedAction}) async {
     try {
-      await call(owner, 'safe', {'id': id});
+      var action = intendedAction ?? 'safe'; // Legacy explicit mark-as-safe queue.
+      try {
+        final saved = await SosRecoveryJournal.restore(owner)
+            .timeout(const Duration(seconds: 1));
+        for (final entry in saved) {
+          if (entry.id == id && entry.closeAction != null) {
+            action = entry.closeAction!;
+            break;
+          }
+        }
+      } catch (_) {
+        // Only the legacy safe fallback is used if the journal is unavailable.
+        // Secure cancellation retries supply the explicit action below.
+      }
+      final receipt = await call(owner, action, {'id': id});
+      if (receipt['id'] != id || receipt['kind'] != 'sos' ||
+          !const ['safe', 'cancelled'].contains(receipt['state'])) return;
+      await SosRecoveryJournal.confirmClosure(owner, id, receipt);
       final prefs = await SharedPreferences.getInstance();
       final key = _closuresKey(owner);
       await prefs.setStringList(key, [
@@ -51,32 +84,54 @@ class CircleService {
           if (!entry.endsWith('/$id')) entry,
       ]);
     } catch (_) {
-      // Leave the retry available while the request could still be open.
+      // Missing, offline, expired, denied or lost responses are not proof that
+      // safety/closure was confirmed. Keep the explicit retry while retained.
     }
   }
 
   static Future<void> retrySosClosures(String owner) async {
+    if (!_retryingOwners.add(owner)) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = _closuresKey(owner);
-      final pending = prefs.getStringList(key) ?? const <String>[];
-      if (pending.isEmpty) return;
-      final cutoff = DateTime.now()
-          .subtract(const Duration(minutes: 31))
-          .millisecondsSinceEpoch;
-      final active = pending.where((entry) {
-        final separator = entry.indexOf('/');
-        return separator > 0 &&
-            (int.tryParse(entry.substring(0, separator)) ?? 0) > cutoff;
-      }).toList();
-      if (active.length != pending.length)
-        await prefs.setStringList(key, active);
-      await Future.wait([
-        for (final entry in active)
-          _closeSos(owner, entry.substring(entry.indexOf('/') + 1)),
-      ]);
+      if (FirebaseAuth.instance.currentUser?.uid != owner) return;
+      final ids = <String, String>{};
+      try {
+        final entries = await SosRecoveryJournal.restore(owner);
+        for (final entry in entries.where((entry) => entry.closeRequested)) {
+          ids[entry.id] = entry.closeAction!;
+        }
+      } catch (_) {
+        // Try old queue even if secure storage is unavailable.
+      }
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final key = _closuresKey(owner);
+        final pending = prefs.getStringList(key) ?? const <String>[];
+        final cutoff = DateTime.now()
+            .subtract(const Duration(hours: 2))
+            .millisecondsSinceEpoch;
+        final active = pending.where((entry) {
+          final separator = entry.indexOf('/');
+          return separator > 0 &&
+              (int.tryParse(entry.substring(0, separator)) ?? 0) > cutoff &&
+              SosRecoveryJournal.validId(entry.substring(separator + 1));
+        }).take(32).toList();
+        if (active.length != pending.length) {
+          await prefs.setStringList(key, active);
+        }
+        for (final entry in active) {
+          ids.putIfAbsent(entry.substring(entry.indexOf('/') + 1), () => 'safe');
+        }
+      } catch (_) {
+        // Secure entries remain independently usable.
+      }
+      for (final entry in ids.entries) {
+        if (FirebaseAuth.instance.currentUser?.uid != owner) break;
+        await _closeSos(owner, entry.key, intendedAction: entry.value);
+      }
     } catch (_) {
-      // Keep the Circle inbox usable if local retry storage fails.
+      // Retry again on the next same-owner refresh.
+    } finally {
+      _retryingOwners.remove(owner);
     }
   }
 
@@ -84,20 +139,79 @@ class CircleService {
     String owner,
     String action, [
     Map<String, dynamic> data = const {},
+    bool Function()? stillCurrent,
   ]) async {
     if (FirebaseAuth.instance.currentUser?.uid != owner) {
       throw StateError('The signed-in account changed.');
+    }
+    if (stillCurrent != null && !stillCurrent()) {
+      throw StateError('This SOS is no longer current.');
+    }
+    final id = data['id'];
+    final wire = <String, dynamic>{...data};
+    var wireAction = action;
+    if (action == 'create' && data['kind'] == 'sos' && id is String &&
+        SosRecoveryJournal.validId(id)) {
+      // A failed or slow local write must not block the emergency. A known
+      // local closure intent must prevent this reservation from reopening it.
+      SosRecoveryEntry? entry;
+      final proposedStart = data['startedAt'];
+      final startedAt = proposedStart is int ? proposedStart : DateTime.now().millisecondsSinceEpoch;
+      try {
+        entry = await SosRecoveryJournal.reserve(owner, id, startedAt: startedAt)
+            .timeout(const Duration(seconds: 1));
+      } catch (_) {
+        // Server attempt can continue; durable recovery is not assured.
+      }
+      if (entry?.closeRequested == true) {
+        throw StateError('A closure was already requested for this SOS.');
+      }
+      wire['startedAt'] = entry?.recordedAt ?? startedAt;
+      if (FirebaseAuth.instance.currentUser?.uid != owner) {
+        throw StateError('The signed-in account changed.');
+      }
+    } else if ((action == 'safe' || action == 'cancel') && id is String &&
+        SosRecoveryJournal.validId(id)) {
+      // Only a journaled SOS can carry an owner-bound pre-create closure
+      // timestamp. Legacy stay/trip actions keep their existing semantics.
+      try {
+        final saved = await SosRecoveryJournal.restore(owner)
+            .timeout(const Duration(seconds: 1));
+        if (saved.any((entry) => entry.id == id)) {
+          final entry = await SosRecoveryJournal.requestClose(owner, id, action: action)
+              .timeout(const Duration(seconds: 1));
+          wireAction = entry.closeAction!;
+          wire['kind'] = 'sos';
+          wire['startedAt'] = entry.recordedAt;
+        }
+      } catch (_) {
+        // Direct close of an existing server record may still work.
+      }
+      if (FirebaseAuth.instance.currentUser?.uid != owner) {
+        throw StateError('The signed-in account changed.');
+      }
+    }
+    if (stillCurrent != null && !stillCurrent()) {
+      throw StateError('This SOS is no longer current.');
     }
     final result = await GuardianBackend.callable(
       'circle',
       HttpsCallableOptions(timeout: const Duration(seconds: 10)),
     ).call<Map<String, dynamic>>({
-      ...data,
-      'action': action,
+      ...wire,
+      'action': wireAction,
       'expectedOwner': owner,
     });
     if (FirebaseAuth.instance.currentUser?.uid != owner) {
       throw StateError('The signed-in account changed.');
+    }
+    if (id is String && (action == 'safe' || action == 'cancel' ||
+        (action == 'create' && data['kind'] == 'sos'))) {
+      try {
+        await SosRecoveryJournal.confirmClosure(owner, id, result.data);
+      } catch (_) {
+        // A recoverable reminder may remain; don't change the server result.
+      }
     }
     return result.data;
   }

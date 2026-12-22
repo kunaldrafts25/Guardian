@@ -315,7 +315,7 @@ class SosService {
     } catch (error) {
       if (!isCurrent()) return null;
       locationError = error;
-      Logger.warning('SOS location unavailable: $error');
+      Logger.warning('SOS location unavailable: ${error.runtimeType}');
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         try {
           final cached = await _serviceChannel
@@ -342,7 +342,7 @@ class SosService {
             }
           }
         } catch (e) {
-          Logger.warning('No cached SOS location: $e');
+          Logger.warning('No cached SOS location: ${e.runtimeType}');
         }
       }
     }
@@ -429,7 +429,8 @@ class SosService {
         'minutes': 15,
         'quiet': 'any',
         'primary': pair,
-      });
+        'startedAt': _activeAlert?.startedAt.millisecondsSinceEpoch,
+      }, isCurrent);
       if (!isCurrent()) return attempted;
       if (response['state'] != 'open' || response['kind'] != 'sos') {
         _setCircleSos(id, CircleSosStatus.unconfirmed);
@@ -576,6 +577,19 @@ class SosService {
     if (!_ownsActiveAlert(alert)) return;
     try {
       final owner = _activeUserId!;
+      // Keep the opaque request identity before transport. If the server
+      // accepted the request but its response was lost, restart recovery can
+      // still expose a clearly unconfirmed request and queue explicit closure.
+      final estimatedExpiry = (_nearbyDispatchStartedAt ?? alert.startedAt)
+          .add(const Duration(minutes: 15))
+          .millisecondsSinceEpoch;
+      try {
+        await NearbyHelpRequestCache.remember(owner, alert.id, estimatedExpiry)
+            .timeout(const Duration(seconds: 1));
+      } catch (_) {
+        // Do not prevent the emergency attempt if local storage is unavailable.
+      }
+      if (!_ownsActiveAlert(alert)) return;
       final result = await NearbyHelpService.request(
         alert.id,
         position,
@@ -600,7 +614,7 @@ class SosService {
 
   void _handleNearbyFailure(SosAlert alert, Object error) {
     if (!_ownsActiveAlert(alert)) return;
-    Logger.warning('Nearby SOS request failed: $error');
+    Logger.warning('Nearby SOS request failed: ${error.runtimeType}');
     if (!NearbyHelpService.isRetryable(error)) {
       _setNearbyStatus(alert.id, NearbyHelpStatus.failed);
       return;
@@ -648,7 +662,7 @@ class SosService {
             : 'Automatic SMS was not sent.';
       }
     } catch (e) {
-      Logger.error('📱 SMS error for a contact', e);
+      Logger.warning('SMS submission failed: ${e.runtimeType}');
       error = 'Automatic SMS was not sent.';
     }
 
@@ -709,7 +723,7 @@ class SosService {
     } on TimeoutException {
       return null;
     } catch (error) {
-      Logger.warning('SMS could not be sent: $error');
+      Logger.warning('SMS could not be sent: ${error.runtimeType}');
       return false;
     }
   }
@@ -785,7 +799,7 @@ class SosService {
         }
       },
       onError: (error) {
-        Logger.error('📍 Location stream error', error);
+        Logger.warning('Location stream error: ${error.runtimeType}');
       },
     );
 
@@ -856,6 +870,10 @@ class SosService {
     _stopLocationTracking();
 
     if (owner != null && circleDispatch != null) {
+      // Remember explicit user closure before waiting for in-flight create.
+      // The server may have accepted it even if its response was lost.
+      await CircleService.recordSosClosure(owner, alert.id,
+          startedAt: alert.startedAt.millisecondsSinceEpoch);
       unawaited(circleDispatch.then((attempted) async {
         if (attempted) await CircleService.closeSos(owner, alert.id);
       }));
@@ -905,7 +923,7 @@ class SosService {
     try {
       await sendContactMessage(contact.phone, message);
     } catch (e) {
-      Logger.error('Failed to send safety SMS', e);
+      Logger.warning('Safety SMS submission failed: ${e.runtimeType}');
     }
   }
 
@@ -917,7 +935,7 @@ class SosService {
           .timeout(const Duration(seconds: 12));
       return _updateLocation(id, position);
     } catch (error) {
-      Logger.warning('Could not refresh SOS location: $error');
+      Logger.warning('Could not refresh SOS location: ${error.runtimeType}');
       return false;
     }
   }
@@ -996,9 +1014,9 @@ class SosService {
       };
 
       await _alertsCollection.doc(alert.id).set(alertData);
-      Logger.info('☁️ Alert saved to Firebase: ${alert.id}');
+      Logger.info('SOS history saved to Firebase.');
     } catch (e) {
-      Logger.error('☁️ Failed to save alert to Firebase', e);
+      Logger.warning('SOS history save failed: ${e.runtimeType}');
     }
   }
 
@@ -1014,7 +1032,7 @@ class SosService {
       });
       Logger.info('☁️ Alert status updated in Firebase: $status');
     } catch (e) {
-      Logger.error('☁️ Failed to update alert in Firebase', e);
+      Logger.warning('SOS history update failed: ${e.runtimeType}');
     }
   }
 
@@ -1032,7 +1050,7 @@ class SosService {
           .map((doc) => doc.data() as Map<String, dynamic>)
           .toList();
     } catch (e) {
-      Logger.error('☁️ Failed to get alert history', e);
+      Logger.warning('SOS history read failed: ${e.runtimeType}');
       return [];
     }
   }

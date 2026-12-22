@@ -6,12 +6,18 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/services/connectivity_orchestrator.dart';
 import 'package:guardian/core/services/nearby_help_service.dart';
+import 'package:guardian/core/services/nearby_help_request_cache.dart';
 import 'package:guardian/core/utils/logger.dart';
 
 final nearbyHelpClosuresProvider =
     ChangeNotifierProvider<NearbyHelpPendingActions>((ref) {
   return _watchQueue(
-      ref, NearbyHelpPendingActions(apply: NearbyHelpService.close));
+      ref, NearbyHelpPendingActions(apply: (String id, {String? expectedOwner}) async {
+    await NearbyHelpService.close(id, expectedOwner: expectedOwner);
+    if (expectedOwner != null) {
+      await NearbyHelpRequestCache.forget(expectedOwner, id);
+    }
+  }));
 });
 
 final nearbyHelpOptOutsProvider =
