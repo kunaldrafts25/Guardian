@@ -231,14 +231,18 @@ class SosRecoveryFallback {
     final issuedAt = int.tryParse(fields[0]);
     final id = fields.last;
     if (issuedAt == null || issuedAt <= cutoff ||
-        !SosRecoveryJournal.validId(id)) return null;
+        !SosRecoveryJournal.validId(id)) {
+      return null;
+    }
     if (fields.length == 2) {
       return SosRecoveryFallback(id: id, issuedAt: issuedAt, action: 'safe');
     }
     final action = fields[1];
     final startedAt = int.tryParse(fields[2]);
     if (!const ['safe', 'cancel'].contains(action) || startedAt == null ||
-        startedAt < 0 || startedAt > issuedAt + 10000) return null;
+        startedAt < 0 || startedAt > issuedAt + 10000) {
+      return null;
+    }
     return SosRecoveryFallback(id: id, issuedAt: issuedAt, action: action,
         startedAt: startedAt == 0 ? null : startedAt);
   }

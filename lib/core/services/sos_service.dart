@@ -162,7 +162,9 @@ class SosAlert {
         !location.latitude.isFinite ||
         !location.longitude.isFinite ||
         location.latitude.abs() > 90 ||
-        location.longitude.abs() > 180) return '';
+        location.longitude.abs() > 180) {
+      return '';
+    }
     return 'https://maps.google.com/?q=${location.latitude},${location.longitude}';
   }
 
@@ -481,7 +483,9 @@ class SosService {
         position.accuracy <= 0 ||
         position.accuracy > 200 ||
         age > const Duration(minutes: 2) ||
-        age < const Duration(seconds: -10)) return;
+        age < const Duration(seconds: -10)) {
+      return;
+    }
     _sharingCircleFix = true;
     unawaited(() async {
       try {
@@ -781,7 +785,9 @@ class SosService {
     final id = _activeAlert?.id;
     if (id == null ||
         (defaultTargetPlatform != TargetPlatform.android &&
-            defaultTargetPlatform != TargetPlatform.iOS)) return;
+            defaultTargetPlatform != TargetPlatform.iOS)) {
+      return;
+    }
     _locationSubscription = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.high,

@@ -181,8 +181,9 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
         countdownSource: source,
         countdownSeconds: seconds);
     if (settings.vibrationEnabled) unawaited(HapticFeedback.mediumImpact());
-    if (settings.soundEnabled)
+    if (settings.soundEnabled) {
       unawaited(SosSoundService.instance.playCountdownBeep());
+    }
     _gestureCountdown = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!_isCurrentAccount(session) || state.countdownSource != source) {
         timer.cancel();
@@ -191,13 +192,15 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
       final remaining = seconds - clock.elapsed.inSeconds;
       if (remaining <= 0) {
         timer.cancel();
-        if (settings.soundEnabled)
+        if (settings.soundEnabled) {
           unawaited(SosSoundService.instance.playSOSActivation());
+        }
         unawaited(triggerEmergency(source: source));
       } else {
         state = state.copyWith(countdownSeconds: remaining);
-        if (settings.soundEnabled)
+        if (settings.soundEnabled) {
           unawaited(SosSoundService.instance.playCountdownBeep());
+        }
       }
     });
   }
@@ -224,7 +227,9 @@ class EmergencyNotifier extends StateNotifier<EmergencyState> {
       {SosTriggerSource source = SosTriggerSource.button}) async {
     if (state.state == SosState.triggering ||
         state.state == SosState.resolving ||
-        state.isActive) return;
+        state.isActive) {
+      return;
+    }
     final session = _accountSession;
     if (!_isCurrentAccount(session)) return;
     final dispatch = ++_dispatchGeneration;
