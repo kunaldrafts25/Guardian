@@ -155,14 +155,17 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
           await NearbyHelpService.currentPosition(requestPermission: true)
               .timeout(const Duration(seconds: 12));
         } catch (_) {
-          if (mounted)
+          if (mounted) {
             setState(() =>
                 _notice = 'Location unavailable. Your timer is still synced.');
+          }
           return;
         }
         if (!mounted ||
-            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed) {
           return;
+        }
         _stopMonitoring();
         final id = item['id'] as String;
         final due = DateTime.fromMillisecondsSinceEpoch(item['dueAt'] as int);
@@ -858,8 +861,9 @@ class _CircleAccountState extends ConsumerState<_CircleAccount> {
             'api': '1',
             'query': '${fix['latitude']},${fix['longitude']}',
           });
-          if (await launchUrl(uri, mode: LaunchMode.externalApplication))
+          if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
             return;
+          }
         }
         if (mounted) setState(() => _notice = 'Location is unavailable.');
       });

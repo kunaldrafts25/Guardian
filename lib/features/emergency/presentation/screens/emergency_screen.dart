@@ -191,7 +191,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
   Future<void> _openLocation(String link) async {
     try {
       if (await launchUrl(Uri.parse(link),
-          mode: LaunchMode.externalApplication)) return;
+          mode: LaunchMode.externalApplication)) {
+        return;
+      }
     } catch (_) {
       // Copying still works when the Maps link cannot be opened.
     }
@@ -208,8 +210,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
       ContactAlertStatus item, bool canOpenTexts) async {
     final service = SosService.instance;
     final alertId = service.activeAlert?.id;
-    if (canOpenTexts && await service.openEmergencyMessage(item.contact))
+    if (canOpenTexts && await service.openEmergencyMessage(item.contact)) {
       return;
+    }
     final message = service.emergencyMessage();
     if (mounted && service.activeAlert?.id == alertId && message != null) {
       await _copyText(message, 'SOS text for ${item.contact.phone}');
@@ -554,9 +557,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
+                                const Text(
                                   'Last recorded location',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold),
                                 ),
@@ -593,7 +596,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
               ] else if (emergencyState.state == SosState.error) ...[
                 // Error State
                 const SizedBox(height: 40),
-                Icon(
+                const Icon(
                   Icons.error_outline,
                   size: 80,
                   color: AppColors.sos,
@@ -627,7 +630,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                   child: const Text('Try Again'),
                 ),
               ] else if (emergencyState.countdownSource case final source?) ...[
-                Icon(Icons.emergency, size: 56, color: AppColors.sos),
+                const Icon(Icons.emergency, size: 56, color: AppColors.sos),
                 const SizedBox(height: 16),
                 Text(
                     switch (source) {
@@ -711,7 +714,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                                     fontWeight: FontWeight.bold,
                                   ),
                             ),
-                            Text(
+                            const Text(
                               'Release to cancel',
                               style: TextStyle(
                                   color: Colors.white70, fontSize: 12),
@@ -774,7 +777,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                       children: [
                         Row(
                           children: [
-                            Icon(Icons.people, color: AppColors.primary),
+                            const Icon(Icons.people, color: AppColors.primary),
                             const SizedBox(width: 8),
                             Text(
                               'Emergency Contacts',
@@ -788,13 +791,13 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                             const Spacer(),
                             Text(
                               '${contacts.length}/5',
-                              style: TextStyle(color: Colors.grey),
+                              style: const TextStyle(color: Colors.grey),
                             ),
                           ],
                         ),
                         const SizedBox(height: 12),
                         if (contacts.isEmpty)
-                          Text(
+                          const Text(
                             'No emergency contacts added yet',
                             style: TextStyle(color: Colors.grey),
                           )
@@ -804,7 +807,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                                     const EdgeInsets.symmetric(vertical: 4),
                                 child: Row(
                                   children: [
-                                    Icon(Icons.person,
+                                    const Icon(Icons.person,
                                         size: 16, color: Colors.grey),
                                     const SizedBox(width: 8),
                                     Text(c.name),
