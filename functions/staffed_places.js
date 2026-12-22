@@ -2,6 +2,7 @@ const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireOpenAccount} = require("./account_deletion");
 const {blockRef} = require("./nearby_safety");
+const {staffedPilotEnabled: enabled, pilotMember, dispatchAllowed, verifiedPilot} = require("./pilot_policy");
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -10,8 +11,6 @@ const requestId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0
 const time = value => value instanceof Timestamp ? value.toMillis() : 0;
 const missing = () => new HttpsError("not-found", "This staffed request is unavailable.");
 const paused = () => new HttpsError("failed-precondition", "Staffed help is unavailable. Use Circle or the emergency dialer.");
-const enabled = () => process.env.GUARDIAN_ENABLE_STAFFED_PILOT === "true" &&
-  process.env.GUARDIAN_PAUSE_DISPATCH !== "true";
 
 function verified(place, now) {
   return Boolean(place?.active && time(place.verifiedAt) <= now &&
@@ -29,9 +28,11 @@ function publicPlace(doc) {
 }
 
 async function dutyFor(db, uid, now = Date.now(), tx = null) {
+  if (!dispatchAllowed(uid)) return null;
   const get = ref => tx ? tx.get(ref) : ref.get();
+  if ((await get(db.collection("accountDeletions").doc(uid))).exists) return null;
   const duty = (await get(db.collection("pilotDuty").doc(uid))).data();
-  if (!enabled() || !duty?.issuer || !duty.adultVerified || !duty.trainingApproved ||
+  if (!duty?.issuer || !duty.adultVerified || !duty.trainingApproved ||
       duty.status !== "approved" || !["staff", "volunteer", "moderator"].includes(duty.role) ||
       typeof duty.venue !== "string" || !siteId.test(duty.venue) ||
       time(duty.startsAt) > now || !time(duty.startsAt) || time(duty.expiresAt) <= now) return null;
@@ -63,6 +64,9 @@ async function staffedPlaces({auth, data}) {
   const db = getFirestore();
   const now = Date.now();
   if (data.expectedOwner !== uid) throw missing();
+  if (!["safe", "cancel"].includes(data.action) && !pilotMember(uid)) throw missing();
+  if (!["safe", "cancel"].includes(data.action) && !(auth.token?.email_verified === true || auth.token?.phone_number)) throw missing();
+  if (data.action === "request" && !verifiedPilot(uid, auth.token)) throw paused();
   await requireOpenAccount(db, uid);
   const venues = db.collection("pilotVenues");
   const requests = db.collection("venueRequests");
@@ -77,10 +81,10 @@ async function staffedPlaces({auth, data}) {
     const onDuty = new Set();
     for (const entry of roster.docs) {
       const duty = entry.data();
-      if (duty.role === "staff" && duty.status === "approved" && duty.adultVerified &&
+      if (pilotMember(entry.id) && duty.role === "staff" && duty.status === "approved" && duty.adultVerified &&
           duty.trainingApproved && duty.issuer === issuers.get(duty.venue) &&
           time(duty.startsAt) > 0 && time(duty.startsAt) <= now && time(duty.expiresAt) > now + 2 * minute) {
-        onDuty.add(duty.venue);
+        if (await dutyFor(db, entry.id, now)) onDuty.add(duty.venue);
       }
     }
     const places = activePlaces.map(doc => ({...publicPlace(doc), onDuty: onDuty.has(doc.id)}));

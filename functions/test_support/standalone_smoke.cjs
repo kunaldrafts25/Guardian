@@ -166,7 +166,7 @@ async function run() {
     const findRequest = async (account, box) =>
       (await circle(account, "list"))[box].find(item => item.id === sosId);
     assert.equal((await circle(requester, "create", {
-      id: sosId, kind: "sos", quiet: "any", primary: pair, minutes: 15,
+      id: sosId, kind: "sos", startedAt: Date.now(), quiet: "any", primary: pair, minutes: 15,
     })).state, "open");
     assert.equal((await findRequest(first, "received")).privateFix, undefined);
     assert.equal(await findRequest(second, "received"), undefined);

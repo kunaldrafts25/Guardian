@@ -9,7 +9,8 @@ const {join} = require("node:path");
 process.env.GUARDIAN_STANDALONE = "true";
 const endpoints = require("./index");
 const {circle, guestReply, processCircleWork} = require("./circle");
-const {staffedPlaces, staffedPilotEnabled} = require("./staffed_places");
+const {staffedPlaces} = require("./staffed_places");
+const {staffedPilotEnabled, pilotMember} = require("./pilot_policy");
 const guestAssets = {
   "/circle": ["circle_guest.html", "text/html; charset=utf-8"],
   "/circle.js": ["circle_guest.js", "text/javascript; charset=utf-8"],
@@ -20,10 +21,6 @@ const operations = new Set([
   "extendNearbyHelp", "suspendNearbyHelp",
   "requestAccountDeletion", "circle", "staffedPlaces",
 ]);
-const pilot = new Set([
-  process.env.GUARDIAN_PILOT_UIDS ?? "",
-  process.env.GUARDIAN_ADDITIONAL_PILOT_UIDS ?? "",
-].flatMap(value => value.split(",").map(uid => uid.trim()).filter(Boolean)));
 const enforceAppCheck = process.env.GUARDIAN_ENFORCE_APP_CHECK === "true";
 const quotas = new Map();
 const guestQuotas = new Map();
@@ -67,7 +64,7 @@ function fail(response, code, status, message, details) {
 }
 
 async function handle(request, response) {
-  const dispatchEnabled = staffedPilotEnabled() && pilot.size > 0;
+  const dispatchEnabled = staffedPilotEnabled();
   if (request.method === "GET" && request.url === "/healthz") {
     return send(response, 200, {
       service: "guardian-nearby-help",
@@ -115,15 +112,6 @@ async function handle(request, response) {
   if (!token || token.firebase?.sign_in_provider === "anonymous") {
     return fail(response, 401, "UNAUTHENTICATED", "Sign in again.");
   }
-  const memberRequired = !["requestAccountDeletion", "closeNearbyHelp", "setHelperAvailability", "circle"].includes(name);
-  if (memberRequired && !pilot.has(token.uid)) {
-    return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
-      {reason: "nearby-invite-required"});
-  }
-  if (["requestNearbyHelp", "staffedPlaces"].includes(name) && !token.email_verified && !token.phone_number) {
-    return fail(response, 403, "PERMISSION_DENIED", "Verify your email or phone before requesting Nearby Help.",
-      {reason: "nearby-verification-required"});
-  }
   if (!allowRequest(quotas, token.uid, maxRequests)) {
     return fail(response, 429, "RESOURCE_EXHAUSTED", "Try again shortly.");
   }
@@ -131,7 +119,11 @@ async function handle(request, response) {
   if (body == null || typeof body.data !== "object" || body.data === null || Array.isArray(body.data)) {
     return fail(response, 400, "INVALID_ARGUMENT", "Send a callable data object under 8 KB.");
   }
-  if (name === "setHelperAvailability" && body.data.available !== false && !pilot.has(token.uid)) {
+  const cleanup = ["requestAccountDeletion", "closeNearbyHelp", "circle"].includes(name) ||
+    name === "setHelperAvailability" && body.data.available === false ||
+    name === "acceptNearbyHelp" && body.data.withdraw === true ||
+    name === "staffedPlaces" && ["safe", "cancel"].includes(body.data.action);
+  if (!cleanup && !pilotMember(token.uid)) {
     return fail(response, 403, "PERMISSION_DENIED", "Nearby Help is available to invited pilot accounts.",
       {reason: "nearby-invite-required"});
   }
@@ -169,10 +161,10 @@ async function handle(request, response) {
 }
 
 function startWorkers(db = getFirestore()) {
-  const {matchHelper, sendNearbyPush} = endpoints.standaloneWorkers;
+  const {reconcileNearbyOnce} = endpoints.standaloneWorkers;
   const collections = ["communityAlerts", "communityHelpers", "communityInstallations",
     "communityReports", "communitySenders", "communitySafetyLimits", "circlePairs",
-    "circleRequests", "circlePush", "circleLimits", "venueRequests", "accountDeletions"];
+    "circleRequests", "circlePush", "circleLimits", "circleClosureLimits", "venueRequests", "accountDeletions"];
   let running = false;
   const cleanupDue = new Map();
   const batchSize = 25;
@@ -201,18 +193,9 @@ function startWorkers(db = getFirestore()) {
     running = true;
     try {
       const now = Date.now();
-      if (staffedPilotEnabled() && pilot.size > 0) {
-        await batch("matching", db.collection("communityHelpers").where("matchPending", "==", true), async doc => {
-          if (doc.get("expiresAt").toMillis() > now) await matchHelper(doc.id, doc.data());
-          await doc.ref.update({matchPending: false}, {lastUpdateTime: doc.updateTime});
-        });
-        if (!process.env.FIRESTORE_EMULATOR_HOST) {
-          await batch("push", db.collection("communityAlerts").where("push.complete", "==", false)
-            .where("push.nextAttemptAt", "<=", now), async doc => {
-            if (doc.get("expiresAt").toMillis() > now) await sendNearbyPush(doc.ref);
-            else await doc.ref.delete({lastUpdateTime: doc.updateTime});
-          });
-        }
+      if (staffedPilotEnabled()) {
+        try { await reconcileNearbyOnce(); }
+        catch { console.error("Guardian durable Nearby worker will retry"); }
       }
       await batch("account deletion", db.collection("accountDeletions").where("pending", "==", true),
         data => endpoints.processAccountDeletion.run({data, params: {uid: data.id}}));
@@ -237,7 +220,13 @@ if (require.main === module) {
   const {values} = parseArgs({options: {
     port: {type: "string", default: process.env.PORT || "8085"},
     host: {type: "string", default: "127.0.0.1"},
+    "reconcile-nearby-once": {type: "boolean", default: false},
   }});
+  if (values["reconcile-nearby-once"]) {
+    endpoints.standaloneWorkers.reconcileNearbyOnce().then(result => {
+      if (result.failures) process.exitCode = 1;
+    }).catch(() => { process.exitCode = 1; });
+  } else {
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid backend port");
   if (!["127.0.0.1", "0.0.0.0"].includes(values.host)) throw new Error("Invalid backend bind address");
@@ -253,6 +242,7 @@ if (require.main === module) {
       clearInterval(timer);
       server.close();
     });
+  }
   }
 }
 

@@ -1,17 +1,7 @@
 const {randomUUID} = require("node:crypto");
-const {active, nearbyPushTargets, removeRejectedToken} = require("./push_targets");
-
-// Leave time for the trigger to finish before a retry can take over a stale claim.
-const claimMs = 75_000;
-const rejectedTokens = new Set([
-  "messaging/registration-token-not-registered", "messaging/invalid-registration-token",
-]);
-const rateLimits = new Set([
-  "messaging/message-rate-exceeded", "messaging/device-message-rate-exceeded",
-]);
-const temporaryErrors = new Set([
-  "messaging/server-unavailable", "messaging/internal-error", "messaging/unknown-error",
-]);
+const {nearbyPushTargets, removeRejectedToken} = require("./push_targets");
+const {staffedPilotEnabled, eligibleAlert} = require("./pilot_policy");
+const {claimPush, beginPush, readyRecipients, outcomes, finishPush} = require("./nearby_outbox");
 
 function messageFor(id, expiresAt, ttl, targets) {
   const title = "Nearby help requested";
@@ -38,70 +28,81 @@ function messageFor(id, expiresAt, ttl, targets) {
 }
 
 async function deliverNearbyPush({db, ref, radius, send, clock = Date.now}) {
+  if (!staffedPilotEnabled()) return;
   const claimId = randomUUID();
   const alert = await db.runTransaction(async tx => {
     const data = (await tx.get(ref)).data();
     const now = clock();
-    if (!active(data, now) || !data.invited.length || data.push?.complete) return null;
-    if (data.push?.claimUntil > now || data.push?.nextAttemptAt > now) {
-      throw new Error("Nearby push delivery is awaiting retry");
-    }
-    tx.update(ref, {push: {...data.push, claimId, claimUntil: now + claimMs}});
-    return data;
+    if (!eligibleAlert(data, now) || !Array.isArray(data.invited) || !data.invited.length) return null;
+    if ((await tx.get(db.collection("accountDeletions").doc(data.owner))).exists) return null;
+    const result = claimPush(data.push, now, claimId);
+    if (result.kind === "wait") throw new Error("Nearby push delivery is awaiting retry");
+    if (result.push) tx.update(ref, {push: result.push});
+    return result.kind === "claimed" ? data : null;
   });
   if (!alert) return;
 
-  const accepted = new Set(alert.push?.accepted);
-  const invalid = [];
-  const permanent = [];
-  let retryAfter = null;
+  // Read current helper, duty, opt-in, installation, block and deletion state in the
+  // same transaction that persists the sending marker. No external send in a tx.
+  const work = await db.runTransaction(async tx => {
+    const latest = (await tx.get(ref)).data();
+    const now = clock();
+    if (!eligibleAlert(latest, now) || latest.push?.claimId !== claimId ||
+        latest.push.claimUntil <= now) return null;
+    const owners = readyRecipients(latest.push, latest.invited);
+    const targets = await nearbyPushTargets(db, owners, latest.location, radius, now, latest.owner, tx);
+    const push = beginPush(latest.push, targets.map(t => t.owner), now, claimId);
+    if (!push) {
+      const done = finishPush(latest.push, outcomes([], {responses: []}), now, claimId, latest.invited, latest.invited);
+      if (done) tx.update(ref, {push: done});
+      return null;
+    }
+    tx.update(ref, {push});
+    return {targets, invited: latest.invited, expiresAt: latest.dispatchUntil.toMillis()};
+  });
+  if (!work) return;
+
+  let result;
+  const owners = work.targets.map(t => t.owner);
   try {
-    const targets = (await nearbyPushTargets(db, alert.invited, alert.location, radius, clock(), alert.owner))
-      .filter(target => !accepted.has(target.owner));
-    if (targets.length) {
-      // A requester can close this alert while the helper reads are in progress.
-      const latest = (await ref.get()).data();
-      const now = clock();
-      if (active(latest, now) && latest.push?.claimId === claimId) {
-        if (latest.push.claimUntil <= now) {
-          throw new Error("Nearby push send claim expired before delivery");
-        }
-        const expiresAt = latest.expiresAt.toMillis();
-        const {responses} = await send(messageFor(ref.id, expiresAt, expiresAt - now, targets));
-        for (const [index, response] of responses.entries()) {
-          const target = targets[index];
-          const code = response.error?.code;
-          if (response.success) accepted.add(target.owner);
-          else if (rejectedTokens.has(code)) invalid.push(target);
-          else if (rateLimits.has(code)) retryAfter = 60_000;
-          else if (temporaryErrors.has(code)) retryAfter ??= 0;
-          else permanent.push(code ?? "unclassified");
-        }
+    const latest = (await ref.get()).data();
+    const now = clock();
+    if (!eligibleAlert(latest, now) || latest.push?.claimId !== claimId ||
+        latest.push.claimUntil <= now || !owners.every(owner => latest.invited.includes(owner))) {
+      // No provider call made, but conservatively do not replay the persisted attempt.
+      result = outcomes(owners, null);
+    } else {
+      // Recheck eligibility immediately before sending; races after this read cannot be eliminated.
+      const consent = await nearbyPushTargets(db, owners, latest.location, radius, clock(), latest.owner);
+      if (consent.length !== work.targets.length || !work.targets.every(t =>
+        consent.some(c => c.owner === t.owner && c.token === t.token)) || !staffedPilotEnabled()) {
+        result = outcomes(owners, null);
+      } else {
+        const current = (await ref.get()).data();
+        const valid = eligibleAlert(current, clock()) && current.push?.claimId === claimId &&
+          current.push.claimUntil > clock() && Array.isArray(current.invited) && owners.every(owner => current.invited.includes(owner));
+        const expiresAt = valid ? Math.min(work.expiresAt, current.dispatchUntil.toMillis()) : 0;
+        const ttl = expiresAt - clock();
+        result = ttl > 0 ? outcomes(owners, await send(messageFor(ref.id, expiresAt, ttl, work.targets)))
+          : outcomes(owners, null);
       }
     }
-  } catch (error) {
-    // The SDK can also fail the batch without per-recipient results.
-    retryAfter = rateLimits.has(error?.code) ? 60_000 : 0;
+  } catch {
+    // A lost provider response is ambiguous; never replay the same recipients automatically.
+    result = outcomes(owners, null);
   }
   const recorded = await db.runTransaction(async tx => {
     const latest = (await tx.get(ref)).data();
     const now = clock();
-    if (!active(latest, now) || latest.push?.claimId !== claimId) return false;
-    const hasNewInvites = latest.invited.some(uid => !alert.invited.includes(uid));
-    tx.update(ref, {push: {
-      accepted: latest.invited.filter(uid => accepted.has(uid)),
-      complete: retryAfter == null && !hasNewInvites,
-      nextAttemptAt: retryAfter == null ? 0 : now + retryAfter,
-    }});
-    return true;
+    if (!eligibleAlert(latest, now) || latest.push?.claimId !== claimId) return false;
+    const next = finishPush(latest.push, result, now, claimId, latest.invited, work.invited);
+    if (!next) return false;
+    tx.update(ref, {push: next});
+    return !next.complete && result.retryAfter != null;
   });
-
-  const cleanups = await Promise.allSettled(invalid.map(target => removeRejectedToken(db, target)));
-  if (cleanups.some(result => result.status === "rejected")) {
-    console.warn("Could not clear one or more rejected Nearby Help registrations");
-  }
-  if (permanent.length) console.warn("Nearby Help push configuration or token error", [...new Set(permanent)]);
-  if (recorded && retryAfter != null) throw new Error("Temporary Nearby Help push delivery failure");
+  const invalid = work.targets.filter(t => result.invalid.includes(t.owner));
+  await Promise.allSettled(invalid.map(target => removeRejectedToken(db, target)));
+  if (recorded) throw new Error("Temporary Nearby Help push delivery failure");
 }
 
 module.exports = {deliverNearbyPush};

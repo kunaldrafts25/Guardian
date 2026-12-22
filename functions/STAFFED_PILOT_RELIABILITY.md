@@ -1,0 +1,11 @@
+# Staffed pilot reliability — development gate
+
+This branch is not production sign-off. Both callable and standalone paths require the server enable flag `GUARDIAN_ENABLE_STAFFED_PILOT=true`, an explicit allowlist, and absent/false pause flag. Unknown pause values disable dispatch. A helper must hold current verified duty, consent and installation/session binding. Existing pre-consent records cannot dispatch; clients must explicitly re-enrol. A closed or expired alert does not start a new send.
+
+The Firestore alert contains a bounded durable push record. Claim fencing and the pre-send in-flight marker suppress unknown-result replay. Known transient per-recipient failures retry at most five times, with one minute minimum for rate limiting. Provider acceptance is **not** device delivery or human acceptance. Unknown outcome is deliberately not resent. FCM cannot provide exactly-once delivery, nor can a closure retract an in-flight notification. No tokens or coordinates are stored in the outbox. The notification payload contains only generic copy and expiry; no private location.
+
+The standalone `node standalone.js --reconcile-nearby-once` pass consumes bounded durable markers. A timer is convenience, not durable scheduling. A separately approved externally supervised scheduler, deployed composite index, retention/TTL maintenance, monitoring and staff drills are required before pilot admission. No new scheduler/provider resources have been provisioned.
+
+Circle: new SOS creates require original intent `startedAt` in milliseconds (five-minute window and ten-second future tolerance). Existing owned idempotent requests still return their stored state. Pre-create safe/cancel with `kind:sos`, original timestamp no older than two hours, and same owner+UUID creates a terminal tombstone retained for 24 hours, bounded per owner. First terminal state wins; a delayed create cannot reopen it. The old APK must not be deployed against the changed creation contract until updated and tested. Existing legacy owned close remains valid. No claim of exactly-once Circle FCM; closure cannot retract an already accepted send.
+
+Proof here is local synthetic Node tests. Emulator transactions, full client compatibility, real provider/device receipts, operational outage and staff scenarios remain release gates; no real alerts, live services, or deployed changes.

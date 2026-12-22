@@ -4,6 +4,7 @@ const {getMessaging} = require("firebase-admin/messaging");
 const {HttpsError} = require("firebase-functions/v2/https");
 const {requireOpenAccount} = require("./account_deletion");
 const {blockRef} = require("./nearby_safety");
+const {freshSosCreate, recoverableSosClosure, terminal, terminalRecord} = require("./circle_intent");
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -34,6 +35,7 @@ function view(id, data, now, owner) {
   return {
     id, state, kind: data.kind, quiet: data.quiet, dueAt: data.dueAt,
     expiresAt: data.expiresAt.toMillis(), reply: data.reply ?? null,
+    ...(owner && terminal(state) && {terminal: true, closureRecorded: true}),
     ...(owner && {sentToBackup: data.activeRole === "backup"}),
     ...(data.senderName && {senderName: data.senderName}),
     ...(!owner && state === "open" && data.activeRole === "primary" &&
@@ -175,6 +177,9 @@ async function runCircle({auth, data}) {
     if (data.action === "create") {
       if (saved?.owner === uid) return view(id, saved, now, true);
       if (saved || !kinds.has(data.kind) || !quietOptions.has(data.quiet)) throw invalid();
+      if (data.kind === "sos" && !freshSosCreate(data, now)) {
+        throw new HttpsError("failed-precondition", "SOS intent is missing or too old; use a current SOS.");
+      }
       const guest = data.guest;
       if (guest != null && (!isId(guest) || data.kind !== "stay" || data.primary || data.backup)) throw invalid();
       const fix = data.privateFix;
@@ -197,6 +202,7 @@ async function runCircle({auth, data}) {
       });
       const request = {
         owner: uid, kind: data.kind, quiet: data.quiet, state: "open", dueAt, expiresAt,
+        ...(data.kind === "sos" && {startedAt: Math.min(data.startedAt, now)}),
         ...(primary && {primary: data.primary, senderName: contactLabel(token),
           nextPushAt: dueAt, activeRole: "primary", audience: [primary.recipient]}),
         ...(backup && {backup: data.backup, backupAt: now + 2 * minute}),
@@ -205,6 +211,21 @@ async function runCircle({auth, data}) {
       };
       tx.create(ref, request);
       return view(id, request, now, true);
+    }
+    // A recovered client can close the original intent even if the create ACK was lost
+    // or create never arrived. The same transaction/document fences late creates.
+    if (["safe", "cancel"].includes(data.action) && saved?.owner === uid && terminal(saved.state)) {
+      return view(id, saved, now, true);
+    }
+    if (!saved && recoverableSosClosure(data, now)) {
+      const limit = db.collection("circleClosureLimits").doc(uid);
+      const bucket = (await tx.get(limit)).data();
+      const count = live(bucket, now) ? bucket.count : 0;
+      if (count >= 24) throw new HttpsError("resource-exhausted", "Could not confirm closure; try again.");
+      tx.set(limit, {count: count + 1, expiresAt: count ? bucket.expiresAt : Timestamp.fromMillis(now + 60 * minute)});
+      const tombstone = terminalRecord(uid, data, now, value => Timestamp.fromMillis(value));
+      tx.create(ref, tombstone);
+      return view(id, tombstone, now, true);
     }
     if (!live(saved, now)) throw unavailable();
     if (data.action === "attachSosFix") {
@@ -331,7 +352,11 @@ async function processCircleWork(doc, field) {
   if (!push) return;
   try {
     const message = circleNotification(push, Date.now());
-    if (message) await getMessaging().send(message);
+    const current = (await doc.ref.get()).data();
+    if (message && current?.state === "open" && live(current, Date.now()) &&
+        current.nextPushAt === now + minute && current.audience?.includes(push.recipient)) {
+      await getMessaging().send(message);
+    }
   } catch (error) {
     if (!["messaging/registration-token-not-registered", "messaging/invalid-registration-token"]
       .includes(error.code)) throw error;

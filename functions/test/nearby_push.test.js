@@ -5,6 +5,7 @@ const {initializeApp} = require("firebase-admin/app");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {deliverNearbyPush} = require("../nearby_push");
 
+if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error("Local Firestore emulator required");
 const db = getFirestore(initializeApp({projectId: "demo-guardian"}), "community");
 const location = [60.22, 24.91];
 const fail = code => ({success: false, error: {code: `messaging/${code}`}});
@@ -17,16 +18,23 @@ async function setup(tokens) {
   const ref = db.collection("testPushAlerts").doc(id);
   const accounts = tokens.map(() => randomUUID());
   const installations = tokens.map(() => db.collection("communityInstallations").doc(randomUUID()));
+  const sender = randomUUID();
+  process.env.GUARDIAN_ENABLE_STAFFED_PILOT = "true";
+  process.env.GUARDIAN_PAUSE_DISPATCH = "false";
+  process.env.GUARDIAN_PILOT_UIDS = [sender, ...accounts].join(",");
+  const venue = "synthetic-venue";
   const batch = db.batch();
+  batch.set(db.collection("pilotVenues").doc(venue), {issuer:"synthetic", active:true, verifiedAt:Timestamp.fromMillis(now), name:"Synthetic", entrance:"Test", hours:"Test", latitude:location[0], longitude:location[1]});
   for (const [index, owner] of accounts.entries()) {
     batch.set(db.collection("communityHelpers").doc(owner), {
-      installationId: installations[index].id, location, expiresAt,
+      installationId: installations[index].id, location, expiresAt, venue, pilotConsent:true, sessionId:owner,
     });
-    batch.set(installations[index], {owner, token: tokens[index], expiresAt});
+    batch.set(installations[index], {owner, token: tokens[index], expiresAt, pilotConsent:true, sessionId:owner});
+    batch.set(db.collection("pilotDuty").doc(owner), {issuer:"synthetic", venue, adultVerified:true, trainingApproved:true, status:"approved", role:"staff", startsAt:Timestamp.fromMillis(now-1000), expiresAt});
   }
   await batch.commit();
   // This collection has no trigger. The test supplies the FCM response.
-  await ref.create({invited: accounts, accepted: [], closed: false, location, expiresAt});
+  await ref.create({owner:sender, pilotConsent:true, dispatchUntil:expiresAt, invited: accounts, accepted: [], closed: false, location, expiresAt});
   return {
     ref, accounts, installations, expiresAt,
     run: send => deliverNearbyPush({db, ref, radius: 800, clock: () => now, send}),
@@ -108,10 +116,11 @@ test("Quota retries wait at least a minute and an expired alert cannot resume", 
   advance(59_999);
   await assert.rejects(run(async () => assert.fail("Quota retry ran too early")), /awaiting retry/);
   advance(1);
-  await assert.rejects(run(async message => {
+  await run(async message => {
     assert.deepEqual(message.tokens, ["limited"]);
     throw fail("server-unavailable").error;
-  }), /Temporary Nearby Help/);
+  });
+  await run(async () => assert.fail("Ambiguous provider result must not resend"));
   advance(14 * 60_000);
   await run(async () => assert.fail("An expired alert must not send"));
 });

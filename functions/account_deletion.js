@@ -44,6 +44,7 @@ async function removeCommunityData(db, uid) {
   }
   batch.delete(db.collection("circlePush").doc(uid));
   batch.delete(db.collection("circleLimits").doc(uid));
+  batch.delete(db.collection("circleClosureLimits").doc(uid));
   batch.delete(db.collection("pilotDuty").doc(uid));
   await batch.commit();
   for (const [name, field, operator] of [
@@ -66,6 +67,9 @@ async function removeCommunityData(db, uid) {
         "accepted", FieldValue.arrayRemove(uid),
         new FieldPath("acceptanceSessions", uid), FieldValue.delete(),
         "push.accepted", FieldValue.arrayRemove(uid),
+        "push.uncertain", FieldValue.arrayRemove(uid),
+        "push.failed", FieldValue.arrayRemove(uid),
+        "push.inFlight", FieldValue.arrayRemove(uid),
         {lastUpdateTime: doc.updateTime});
     }
     await batch.commit();

@@ -4,9 +4,18 @@
       "collectionGroup": "communityAlerts",
       "queryScope": "COLLECTION",
       "fields": [
-        {"fieldPath": "closed", "order": "ASCENDING"},
-        {"fieldPath": "geohash", "order": "ASCENDING"},
-        {"fieldPath": "expiresAt", "order": "ASCENDING"}
+        {
+          "fieldPath": "closed",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "geohash",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "expiresAt",
+          "order": "ASCENDING"
+        }
       ]
     },
     {
@@ -33,6 +42,20 @@
         },
         {
           "fieldPath": "expiresAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "communityAlerts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "push.complete",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "push.nextAttemptAt",
           "order": "ASCENDING"
         }
       ]
