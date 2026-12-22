@@ -161,7 +161,19 @@ void main() {
       router.pop();
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('SOS'));
+      final controls = find.byKey(const Key('home-sos-controls'));
+      await tester.ensureVisible(controls);
+      await tester.pumpAndSettle();
+      expect(controls.hitTestable(), findsOneWidget);
+      expect(
+        find.descendant(
+          of: controls,
+          matching: find.text('SOS · Open controls'),
+        ),
+        findsOneWidget,
+      );
+      expect(container.read(emergencyProvider).state, SosState.idle);
+      await tester.tap(controls);
       await tester.pumpAndSettle();
       expect(find.text('Emergency controls'), findsOneWidget);
       expect(container.read(emergencyProvider).state, SosState.idle);
