@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
 import 'package:guardian/app/routes.dart';
-import 'package:guardian/app/theme/app_theme.dart';
 import 'package:guardian/core/providers/auth_provider.dart';
 import 'package:guardian/core/providers/check_in_provider.dart';
 import 'package:guardian/core/providers/contacts_provider.dart';
@@ -13,6 +12,7 @@ import 'package:guardian/core/providers/sos_settings_provider.dart';
 import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/widgets/emergency_number_picker.dart';
 import 'package:guardian/features/emergency/presentation/screens/offline_help_card.dart';
+import '../widgets/home_emergency_card.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
@@ -28,16 +28,14 @@ class DashboardScreen extends ConsumerWidget {
     final zones = ref.watch(safeZoneProvider);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final busySos = emergency.isActive ||
-        emergency.state == SosState.countdown ||
-        emergency.state == SosState.triggering;
+    final incident = isHomeIncident(emergency.state);
     final contactSummary = contacts.isLoading
-        ? 'Loading trusted contacts'
-        : contacts.count == 0
-            ? 'Add someone you trust'
-            : '${contacts.count} saved contact${contacts.count == 1 ? '' : 's'}';
-    final setupComplete =
-        contacts.count > 0 && settings.emergencyNumber.isNotEmpty;
+        ? 'Loading saved contacts'
+        : contacts.errorMessage != null
+            ? 'Could not verify saved contacts'
+            : contacts.count == 0
+                ? 'Add someone you trust'
+                : '${contacts.count} saved contact${contacts.count == 1 ? '' : 's'}';
 
     void openEmergency() => context.push(Routes.emergency);
 
@@ -68,117 +66,41 @@ class DashboardScreen extends ConsumerWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
-                Text(
-                  name == null || name.isEmpty ? 'Hi there' : 'Hi, $name',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
+                HomeEmergencyCard(
+                  state: emergency.state,
+                  countdownSeconds: emergency.countdownSeconds,
+                  openControls: openEmergency,
+                  startCountdown: () => ref
+                      .read(emergencyProvider.notifier)
+                      .startGestureCountdown(SosTriggerSource.button),
+                  cancelCountdown:
+                      ref.read(emergencyProvider.notifier).cancelCountdown,
+                  dialer: EmergencyDialerButton(
+                      savedNumber: settings.emergencyNumber),
                 ),
                 const SizedBox(height: 12),
-                Card(
-                  color:
-                      busySos ? colors.errorContainer : colors.primaryContainer,
-                  child: ListTile(
-                    leading: Icon(
-                      busySos
-                          ? Icons.emergency_outlined
-                          : Icons.shield_outlined,
-                      color: busySos
-                          ? colors.onErrorContainer
-                          : colors.onPrimaryContainer,
-                    ),
-                    title: Text(
-                      switch (emergency.state) {
-                        SosState.countdown => 'SOS countdown in progress',
-                        SosState.triggering => 'Starting SOS',
-                        _ when emergency.isActive => 'SOS is active',
-                        _ when contacts.isLoading =>
-                          'Checking your safety setup',
-                        _ when setupComplete =>
-                          'Contacts and emergency number set',
-                        _ => 'Review your safety setup',
-                      },
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: busySos
-                        ? openEmergency
-                        : () => context.push(
-                              settings.emergencyNumber.isEmpty
-                                  ? Routes.sosSettings
-                                  : Routes.contacts,
-                            ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text('Emergency assistance',
-                            style: theme.textTheme.labelLarge),
-                        const SizedBox(height: 12),
-                        Center(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: colors.errorContainer,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: FilledButton(
-                                onPressed: openEmergency,
-                                onLongPress: busySos
-                                    ? null
-                                    : () => ref
-                                        .read(emergencyProvider.notifier)
-                                        .startGestureCountdown(
-                                            SosTriggerSource.button),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: AppColors.sos,
-                                  foregroundColor: Colors.white,
-                                  minimumSize: const Size.square(94),
-                                  shape: const CircleBorder(),
-                                  padding: const EdgeInsets.all(16),
-                                ),
-                                child: const Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.emergency_rounded, size: 25),
-                                    SizedBox(height: 4),
-                                    Text('SOS',
-                                        style: TextStyle(
-                                            fontWeight: FontWeight.w800)),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          busySos
-                              ? 'Open emergency controls'
-                              : 'Press and hold for SOS',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium,
-                        ),
-                        if (!busySos) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            'Holding starts a countdown you can cancel. Tap for emergency controls.',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                        EmergencyDialerButton(
-                            savedNumber: settings.emergencyNumber),
-                      ],
+                if (incident)
+                  const Text(
+                    'Other tools are below. For this alert, use the emergency controls above.',
+                  )
+                else ...[
+                  Text(
+                    name == null || name.isEmpty
+                        ? 'Your safety toolkit'
+                        : 'Your safety toolkit, $name',
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                ),
-                const SizedBox(height: 10),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Prepare for your journey, or ask someone you trust to check in.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
                 _HomeAction(
                   icon: Icons.chat_outlined,
                   title: 'Stay with me',
@@ -193,13 +115,6 @@ class DashboardScreen extends ConsumerWidget {
                   onTap: () => openOfflineHelpCard(context),
                 ),
                 const SizedBox(height: 10),
-                _HomeAction(
-                  icon: Icons.volunteer_activism_outlined,
-                  title: 'Nearby Help',
-                  detail: 'Volunteer or manage requests',
-                  onTap: () => context.push(Routes.nearbyHelp),
-                ),
-                const SizedBox(height: 8),
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final actions = [
@@ -248,7 +163,7 @@ class DashboardScreen extends ConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Safety readiness',
+                        Text('Saved setup',
                             style: theme.textTheme.titleMedium),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
@@ -256,7 +171,7 @@ class DashboardScreen extends ConsumerWidget {
                           title: const Text('Emergency number'),
                           subtitle: Text(settings.emergencyNumber.isEmpty
                               ? 'Choose your local number'
-                              : 'Number saved'),
+                              : 'Number saved; check it is local to you'),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => context.push(Routes.sosSettings),
                         ),
@@ -265,7 +180,7 @@ class DashboardScreen extends ConsumerWidget {
                           leading: const Icon(Icons.settings_outlined),
                           title: const Text('SOS settings'),
                           subtitle:
-                              const Text('Review countdown and phone triggers'),
+                              const Text('Review countdown, phone triggers and practice mode'),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => context.push(Routes.sosSettings),
                         ),
@@ -274,6 +189,13 @@ class DashboardScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
+                _HomeAction(
+                  icon: Icons.volunteer_activism_outlined,
+                  title: 'Nearby Help',
+                  detail: 'Manage requests and volunteer preferences; availability varies',
+                  onTap: () => context.push(Routes.nearbyHelp),
+                ),
+                const SizedBox(height: 8),
                 _HomeAction(
                   icon: Icons.bookmark_border,
                   title: 'Saved places',
@@ -320,24 +242,24 @@ class _HomeAction extends StatelessWidget {
         borderRadius: borderRadius,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               CircleAvatar(
-                radius: 17,
+                radius: 21,
                 backgroundColor: colors.primaryContainer,
                 foregroundColor: colors.onPrimaryContainer,
-                child: Icon(icon, size: 18),
+                child: Icon(icon, size: 21),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: theme.textTheme.titleSmall),
+                    Text(title, style: theme.textTheme.titleMedium),
                     const SizedBox(height: 2),
-                    Text(detail, style: theme.textTheme.bodySmall),
+                    Text(detail, style: theme.textTheme.bodyMedium),
                   ],
                 ),
               ),
