@@ -65,6 +65,12 @@ void main() {
     test(
         'stopping ${cancelAfterSms ? 'during SMS' : 'before location'} preserves explicit safe=$markedSafe',
         () async {
+      if (cancelAfterSms) {
+        expect(const bool.fromEnvironment('GUARDIAN_ANDROID_AUTOMATIC_SMS'),
+            isTrue,
+            reason: 'This synthetic Android submission scenario requires the '
+                'same --dart-define=GUARDIAN_ANDROID_AUTOMATIC_SMS=true as CI.');
+      }
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       const location = MethodChannel('flutter.baseflow.com/geolocator');
       const sms = MethodChannel('com.guardian/sms');
@@ -83,6 +89,7 @@ void main() {
         return fix.future;
       });
       messenger.setMockMethodCallHandler(sms, (call) async {
+        expect(call.method, 'sendEmergencySms');
         final args = call.arguments as Map;
         calls.add(args);
         if ((args['message'] as String).contains('marked the Guardian SOS')) {
@@ -116,8 +123,15 @@ void main() {
             'timestamp': DateTime.now().millisecondsSinceEpoch,
           });
       if (cancelAfterSms) {
+        expect(SosService.supportsAutomaticSms, isTrue);
         finishLocation();
-        await textsStarted.future;
+        // Fail on a real dispatch regression instead of waiting forever for a
+        // mock submission if the SOS has already finished without dispatch.
+        final reachedSms = await Future.any<bool>([
+          textsStarted.future.then((_) => true),
+          trigger.then((_) => false),
+        ]);
+        expect(reachedSms, isTrue, reason: 'Both synthetic SMS submissions must begin before cancelling.');
       }
       final cancel = service.markAsSafe(markedSafe: markedSafe, closeNearby: (_, __) async {
         fail('A guest has no Nearby Help request to close.');
