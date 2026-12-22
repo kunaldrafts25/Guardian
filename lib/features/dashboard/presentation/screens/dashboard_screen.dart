@@ -13,6 +13,7 @@ import 'package:guardian/core/services/sos_service.dart';
 import 'package:guardian/core/widgets/emergency_number_picker.dart';
 import 'package:guardian/features/emergency/presentation/screens/offline_help_card.dart';
 import '../widgets/home_emergency_card.dart';
+import '../widgets/home_recovery_review.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
@@ -79,6 +80,12 @@ class DashboardScreen extends ConsumerWidget {
                       savedNumber: settings.emergencyNumber),
                 ),
                 const SizedBox(height: 12),
+                if (!incident && user != null)
+                  HomeRecoveryReview(
+                    key: ValueKey(user.uid),
+                    owner: user.uid,
+                    openReview: () async { await context.push(Routes.circle); },
+                  ),
                 if (incident)
                   const Text(
                     'Other tools are below. For this alert, use the emergency controls above.',
