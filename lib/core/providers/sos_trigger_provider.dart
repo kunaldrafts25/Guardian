@@ -93,12 +93,14 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
   // Multi-tap settings
   static const int _tapsRequired = 3;
   static const Duration _tapWindow = Duration(seconds: 2);
-  final _tapClock = Stopwatch()..start();
+  final Duration Function() _tapElapsed;
   Duration? _firstTap;
   Object? _tapSurface;
   Timer? _tapResetTimer;
 
-  SosTriggerNotifier(this._ref) : super(const SosTriggerState()) {
+  SosTriggerNotifier(this._ref, {Duration Function()? tapElapsed})
+      : _tapElapsed = tapElapsed ?? _newTapClock(),
+        super(const SosTriggerState()) {
     Logger.info('🔧 SosTriggerNotifier initializing...');
     _initializeTriggers();
     _wireHardwarePanic();
@@ -109,6 +111,11 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
       setImpactDetection(false);
       unawaited(setLoudSoundDetection(false));
     });
+  }
+
+  static Duration Function() _newTapClock() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsed;
   }
 
   bool beginPractice() {
@@ -349,7 +356,7 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
   /// Register a screen tap - call this from UI
   void registerTap({bool practiceOnly = false, Object? surface}) {
     if (!state.isEnabled || practiceOnly != state.practiceActive) return;
-    final now = _tapClock.elapsed;
+    final now = _tapElapsed();
     final firstTap = _firstTap;
 
     // Reset if tap window expired
@@ -452,8 +459,13 @@ class SosTriggerNotifier extends StateNotifier<SosTriggerState> {
   }
 }
 
+/// Optional elapsed-time source for deterministic gesture tests. Production
+/// leaves this unset so each notifier starts its own fresh Stopwatch exactly
+/// as before; tests can synchronize the guard with their controlled Timer.
+final sosTapElapsedProvider = Provider<Duration Function()?>((ref) => null);
+
 /// SOS Trigger provider
 final sosTriggerProvider =
     StateNotifierProvider<SosTriggerNotifier, SosTriggerState>((ref) {
-  return SosTriggerNotifier(ref);
+  return SosTriggerNotifier(ref, tapElapsed: ref.watch(sosTapElapsedProvider));
 });

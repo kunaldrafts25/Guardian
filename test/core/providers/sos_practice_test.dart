@@ -43,6 +43,7 @@ void main() {
     final auth = MockFirebaseAuth(signedIn: true);
     final container = ProviderContainer(overrides: [
       firebaseAuthProvider.overrideWithValue(auth),
+      sosTapElapsedProvider.overrideWithValue(() => Duration.zero),
     ]);
     addTearDown(container.dispose);
     await container.read(authStateProvider.future);
@@ -198,8 +199,10 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final auth = MockFirebaseAuth(signedIn: true);
+    var tapElapsed = Duration.zero;
     final container = ProviderContainer(overrides: [
       firebaseAuthProvider.overrideWithValue(auth),
+      sosTapElapsedProvider.overrideWithValue(() => tapElapsed),
     ]);
     addTearDown(container.dispose);
     await tester.pumpWidget(UncontrolledProviderScope(
@@ -214,11 +217,14 @@ void main() {
     await tester.tap(find.text('Tap three times to test'));
     await tester.pump();
     expect(find.text('1 of 3 taps'), findsOneWidget);
+    tapElapsed += const Duration(seconds: 2);
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('Waiting for a practice gesture'), findsOneWidget);
     for (var i = 0; i < 3; i++) {
+      tapElapsed += const Duration(milliseconds: 100);
       await tester.tap(find.text('Tap three times to test'));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      if (i < 2) expect(find.text('${i + 1} of 3 taps'), findsOneWidget);
     }
     expect(find.text('Three taps detected'), findsOneWidget);
     expect(container.read(emergencyProvider).state, SosState.idle);
@@ -229,12 +235,49 @@ void main() {
     expect(container.read(sosTriggerProvider).practiceActive, isFalse);
   });
 
+  test('elapsed tap guard rejects a late third tap even before reset timer runs',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final auth = MockFirebaseAuth(signedIn: true);
+    var tapElapsed = Duration.zero;
+    final container = ProviderContainer(overrides: [
+      firebaseAuthProvider.overrideWithValue(auth),
+      sosTapElapsedProvider.overrideWithValue(() => tapElapsed),
+    ]);
+    addTearDown(container.dispose);
+    await container.read(authStateProvider.future);
+    final trigger = container.read(sosTriggerProvider.notifier);
+    expect(trigger.beginPractice(), isTrue);
+    trigger.registerTap(practiceOnly: true);
+    tapElapsed = const Duration(milliseconds: 500);
+    trigger.registerTap(practiceOnly: true);
+    expect(container.read(sosTriggerProvider).tapCount, 2);
+
+    // The underlying real Timer has not run within this synchronous block.
+    // Verify the elapsed-time guard independently of timer scheduling.
+    tapElapsed = const Duration(milliseconds: 2001);
+    trigger.registerTap(practiceOnly: true);
+    expect(container.read(sosTriggerProvider).tapCount, 1);
+    expect(container.read(sosTriggerProvider).practiceSignal, isNull);
+    expect(container.read(emergencyProvider).state, SosState.idle);
+
+    tapElapsed += const Duration(milliseconds: 100);
+    trigger.registerTap(practiceOnly: true);
+    expect(container.read(sosTriggerProvider).tapCount, 2);
+    tapElapsed += const Duration(milliseconds: 100);
+    trigger.registerTap(practiceOnly: true);
+    expect(container.read(sosTriggerProvider).practiceSignal,
+        SosTriggerSource.tripleTap);
+    expect(container.read(emergencyProvider).state, SosState.idle);
+  });
+
   test('taps from different Emergency screens do not complete a gesture',
       () async {
     SharedPreferences.setMockInitialValues({});
     final auth = MockFirebaseAuth(signedIn: true);
     final container = ProviderContainer(overrides: [
       firebaseAuthProvider.overrideWithValue(auth),
+      sosTapElapsedProvider.overrideWithValue(() => Duration.zero),
     ]);
     addTearDown(container.dispose);
     await container.read(authStateProvider.future);
