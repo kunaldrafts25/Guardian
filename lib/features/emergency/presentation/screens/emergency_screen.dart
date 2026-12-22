@@ -131,8 +131,13 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
     });
   }
 
-  void _cancelEmergency() {
-    ref.read(emergencyProvider.notifier).cancelEmergency();
+  Future<void> _cancelEmergency({required bool markedSafe}) async {
+    await ref.read(emergencyProvider.notifier).cancelEmergency(markedSafe: markedSafe);
+    if (!mounted || ref.read(emergencyProvider).state != SosState.idle) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+      content: Text('SOS stopped on this device. Check Circle or earlier Nearby '
+          'Help requests for closure confirmation.'),
+    ));
   }
 
   Future<void> _openEmergencyDialer(String number) => dialLocalEmergencyNumber(
@@ -421,7 +426,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
 
                 const SizedBox(height: 16),
                 OutlinedButton(
-                  onPressed: stopping ? null : _cancelEmergency,
+                  onPressed: stopping ? null : () => _cancelEmergency(markedSafe: !sending),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white, width: 2),
@@ -961,9 +966,14 @@ class _RecoveredNearbyRequestsState
           latest[id] = (expiry, item['activeHelperCount'] as int?);
         }
       }
-      for (final id in _requests.keys) {
-        if (!latest.containsKey(id) && !_closing.contains(id)) {
-          unawaited(NearbyHelpRequestCache.forget(widget.owner, id));
+      for (final entry in _requests.entries) {
+        // Absence from a listing is not evidence that an in-flight creation
+        // or a delayed server write never happened. Keep only the local
+        // unconfirmed reminder until explicit closure or local expiry.
+        if (!latest.containsKey(entry.key) &&
+            !_closing.contains(entry.key) &&
+            entry.value.$1 > now) {
+          latest[entry.key] = (entry.value.$1, null);
         }
       }
       setState(() => _requests = latest);

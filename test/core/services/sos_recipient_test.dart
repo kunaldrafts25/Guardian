@@ -61,9 +61,9 @@ void main() {
     expect(await sending, isNull);
   });
 
-  for (final cancelAfterSms in [false, true]) {
+  for (final (cancelAfterSms, markedSafe) in [(false, false), (true, false), (true, true)]) {
     test(
-        'cancelling ${cancelAfterSms ? 'during SMS' : 'before location'} stops the SOS',
+        'stopping ${cancelAfterSms ? 'during SMS' : 'before location'} preserves explicit safe=$markedSafe',
         () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       const location = MethodChannel('flutter.baseflow.com/geolocator');
@@ -117,17 +117,23 @@ void main() {
         finishLocation();
         await textsStarted.future;
       }
-      final cancel = service.markAsSafe(closeNearby: (_, __) async {
+      final cancel = service.markAsSafe(markedSafe: markedSafe, closeNearby: (_, __) async {
         fail('A guest has no Nearby Help request to close.');
       });
       expect(service.hasActiveAlert, isFalse);
+      expect(service.activeAlert?.status, markedSafe ? SosAlertStatus.resolved : SosAlertStatus.cancelled);
       if (cancelAfterSms) {
         expect(calls, hasLength(2));
         firstResult.complete(true);
         secondResult.complete(false);
         await cancel;
-        expect(await confirmation.future, first.phone);
-        expect(calls, hasLength(3));
+        if (markedSafe) {
+          expect(await confirmation.future, first.phone);
+          expect(calls, hasLength(3));
+        } else {
+          expect(confirmation.isCompleted, isFalse);
+          expect(calls, hasLength(2));
+        }
       } else {
         await cancel;
         finishLocation();
